@@ -1,15 +1,12 @@
-# IDE Files
-.idea/
-.vscode/
-*.swp
-*.swo
-*~
-
-# Python
+# Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[cod]
 *$py.class
+
+# C extensions
 *.so
+
+# Distribution / packaging
 .Python
 build/
 develop-eggs/
@@ -29,85 +26,51 @@ share/python-wheels/
 *.egg
 MANIFEST
 
-# Environment Variables
-.env
-.env.local
-.env.development
-.env.test
-.env.production
+# PyInstaller
+*.manifest
+*.spec
 
-# Virtual Environment
-venv/
-env/
-ENV/
-env.bak/
-venv.bak/
-Scripts/
-pyvenv.cfg
+# Installer logs
+pip-log.txt
+pip-delete-this-directory.txt
 
-# Database
-*.db
-*.sqlite3
-*.sqlite
-database.sql
-dump.sql
-
-# Logs
-*.log
-logs/
-log/
-
-# Test Files & Coverage
-test_*.py
-*_test.py
-.coverage
-.pytest_cache/
+# Unit test / coverage reports
+htmlcov/
 .tox/
 .nox/
-htmlcov/
+.coverage
 .coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+cover/
 
-# Temporary Files
-*.tmp
-*.temp
-temp/
-tmp/
+# Translations
+*.mo
+*.pot
 
-# OS Files
-.DS_Store
-.DS_Store?
-._*
-.Spotlight-V100
-.Trashes
-ehthumbs.db
-Thumbs.db
+# Django stuff:
+*.log
+local_settings.py
+db.sqlite3
+db.sqlite3-journal
 
-# API Keys & Secrets (Extra Security)
-*secret*
-*key*
-*token*
-*password*
-config.ini
-secrets.json
+# Flask stuff:
+instance/
+.webassets-cache
 
-# Data Files (Large Files)
-*.csv
-*.xlsx
-*.json
-data/
-datasets/
-raw_data/
-processed_data/
+# Scrapy stuff:
+.scrapy
 
-# Model Files
-*.pkl
-*.pickle
-*.model
-models/
-checkpoints/
-
-# Documentation Build
+# Sphinx documentation
 docs/_build/
+
+# PyBuilder
+.pybuilder/
 target/
 
 # Jupyter Notebook
@@ -116,3 +79,164 @@ target/
 # IPython
 profile_default/
 ipython_config.py
+
+# pyenv
+.python-version
+
+# pipenv
+Pipfile.lock
+
+# poetry
+poetry.lock
+
+# pdm
+.pdm.toml
+
+# PEP 582
+__pypackages__/
+
+# Celery stuff
+celerybeat-schedule
+celerybeat.pid
+
+# SageMath parsed files
+*.sage.py
+
+# Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Spyder project settings
+.spyderproject
+.spyproject
+
+# Rope project settings
+.ropeproject
+
+# mkdocs documentation
+/site
+
+# mypy
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Pyre type checker
+.pyre/
+
+# pytype static type analyzer
+.pytype/
+
+# Cython debug symbols
+cython_debug/
+
+# PyCharm
+.idea/
+
+# VSCode
+.vscode/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+*.stackdump
+[Dd]esktop.ini
+$RECYCLE.BIN/
+*.cab
+*.msi
+*.msix
+*.msm
+*.msp
+*.lnk
+
+# Linux
+*~
+.fuse_hidden*
+.directory
+.Trash-*
+.nfs*
+
+# Project specific
+/api/venv/
+/database_manager/venv/
+/scrapper-automation/venv/
+*.db
+*.sqlite
+*.sqlite3
+
+# Temporary files
+*.tmp
+*.temp
+*.swp
+*.swo
+*.swn
+*.bak
+
+# Log files
+logs/
+*.log
+
+# API keys and secrets
+.env
+.env.local
+.env.*.local
+secrets/
+config/secrets.py
+
+# Data files (optional - remove if you want to track CSV files)
+# *.csv
+# /scrapper-automation/data/
+
+# Database dumps
+*.sql
+*.dump
+
+# Node modules (if frontend uses npm)
+node_modules/
+
+# Test outputs
+test_results/
+.test_cache/
+
+# Documentation build
+docs/_build/
+docs/.doctrees/
+
+# Coverage reports
+htmlcov/
+.coverage
+.coverage.*
+coverage.xml
+*.cover
+
+# Virtual environments
+*/venv/
+*/env/
+*/.venv/
+*/.env/
+
+# IDE specific files
+.idea/
+.vscode/
+*.sublime-project
+*.sublime-workspace
+
+# OS generated files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+Icon?

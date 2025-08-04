@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tarım Borsası Danışmanı</title>
+    <link rel="stylesheet" href="styles.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <header class="header">
+            <div class="header-content">
+                <div class="logo">
+                    <i class="fas fa-wheat-awn"></i>
+                    <h1>TÜRİB Tarım Danışmanı</h1>
+                </div>
+                <div class="header-info">
+                    <span class="status-indicator" id="connectionStatus">
+                        <i class="fas fa-circle"></i> Bağlı
+                    </span>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Chat Interface -->
+        <div class="chat-container">
+            <!-- Sidebar -->
+            <aside class="sidebar">
+                <div class="sidebar-section">
+                    <h3><i class="fas fa-seedling"></i> Hızlı Sorular</h3>
+                    <div class="quick-questions">
+                        <button class="quick-btn" onclick="sendQuickQuestion('Buğday fiyatları nasıl gidiyor?')">
+                            <i class="fas fa-wheat"></i> Buğday Fiyatları
+                        </button>
+                        <button class="quick-btn" onclick="sendQuickQuestion('Arpa satışı için uygun zaman mı?')">
+                            <i class="fas fa-grain"></i> Arpa Satış Zamanı
+                        </button>
+                        <button class="quick-btn" onclick="sendQuickQuestion('Mısır piyasasında risk var mı?')">
+                            <i class="fas fa-corn"></i> Mısır Risk Analizi
+                        </button>
+                        <button class="quick-btn" onclick="sendQuickQuestion('Bu hafta hangi ürünlere odaklanmalıyım?')">
+                            <i class="fas fa-calendar-week"></i> Haftalık Öneri
+                        </button>
+                    </div>
+                </div>
+
+                <div class="sidebar-section">
+                    <h3><i class="fas fa-cloud-sun"></i> Hava Durumu</h3>
+                    <div class="weather-section">
+                        <input type="text" id="cityInput" placeholder="Şehir adı..." class="city-input">
+                        <select id="cropSelect" class="crop-select">
+                            <option value="">Ürün seçin...</option>
+                            <option value="buğday">Buğday</option>
+                            <option value="arpa">Arpa</option>
+                            <option value="mısır">Mısır</option>
+                            <option value="pamuk">Pamuk</option>
+                            <option value="domates">Domates</option>
+                            <option value="soğan">Soğan</option>
+                        </select>
+                        <button class="weather-btn" onclick="getWeatherAnalysis()">
+                            <i class="fas fa-cloud-sun-rain"></i> Hava Risk Analizi
+                        </button>
+                    </div>
+                </div>
+
+                <div class="sidebar-section">
+                    <h3><i class="fas fa-chart-line"></i> İstatistikler</h3>
+                    <div id="stats" class="stats-container">
+                        <div class="stat-item">
+                            <i class="fas fa-database"></i>
+                            <span>Yükleniyor...</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="sidebar-section">
+                    <h3><i class="fas fa-globe"></i> Jeopolitik Durum</h3>
+                    <div id="geopolitical" class="geopolitical-container">
+                        <div class="exchange-rates" id="exchangeRates">
+                            <div class="loading-small">Döviz kurları yükleniyor...</div>
+                        </div>
+                        <button class="geo-btn" onclick="getGeopoliticalReport()">
+                            <i class="fas fa-file-alt"></i> Detaylı Rapor
+                        </button>
+                    </div>
+                </div>
+            </aside>
+
+            <!-- Chat Area -->
+            <main class="chat-main">
+                <div class="chat-messages" id="chatMessages">
+                    <div class="welcome-message">
+                        <i class="fas fa-seedling"></i>
+                        <h2>Hoş Geldiniz!</h2>
+                        <p>TÜRİB Tarımsal Borsa Danışmanınız hazır. Size nasıl yardımcı olabilirim?</p>
+                    </div>
+                </div>
+
+                <div class="chat-input-container">
+                    <div class="input-wrapper">
+                        <input 
+                            type="text" 
+                            id="chatInput" 
+                            class="chat-input" 
+                            placeholder="Sorunuzu yazın... (örn: Buğday fiyatları nasıl?)"
+                            onkeypress="handleKeyPress(event)"
+                        >
+                        <button class="send-btn" onclick="sendMessage()">
+                            <i class="fas fa-paper-plane"></i>
+                        </button>
+                    </div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <script src="script.js"></script>
+</body>
+</html>
