@@ -12,6 +12,16 @@ import requests
 import json
 from pathlib import Path
 
+# ===== 🆕 RAG SERVICE IMPORT =====
+try:
+    from rag_service import TuribRAGService
+
+    RAG_AVAILABLE = True
+    print("✅ RAG servisi yüklendi")
+except ImportError as e:
+    print(f"⚠️ RAG servisi yüklenemedi: {e}")
+    RAG_AVAILABLE = False
+
 # ===== 🆕 WEATHER SERVICE IMPORT =====
 from weather_service import WeatherDataCollector, AGRICULTURAL_REGIONS, MAJOR_AGRICULTURAL_CITIES
 # ===== 🆕 GEOPOLITICAL SERVICE IMPORT =====
@@ -21,18 +31,18 @@ from llm_enhanced_service import EnhancedGeopoliticalCollector
 CURRENT_DIR = Path(__file__).parent.absolute()
 print(f"🔧 API klasörü: {CURRENT_DIR}")
 
-
 PROJECT_ROOT = CURRENT_DIR.parent
 print(f"🔧 Proje ana klasörü: {PROJECT_ROOT}")
-
 
 ENV_FILE = PROJECT_ROOT / "root" / ".env"
 print(f"🔧 .env dosyası aranıyor: {ENV_FILE}")
 
-
 DATA_PATH = PROJECT_ROOT / "scrapper-automation" / "data" / "normalized_data"
 print(f"🔧 Veri klasörü: {DATA_PATH}")
 
+# ===== 🆕 RAG KNOWLEDGE BASE PATH =====
+KNOWLEDGE_BASE_PATH = PROJECT_ROOT / "knowledge_base"
+print(f"🔧 Bilgi bankası: {KNOWLEDGE_BASE_PATH}")
 
 if ENV_FILE.exists():
     load_dotenv(ENV_FILE)
@@ -77,7 +87,7 @@ enhanced_geo_collector = None
 try:
     geopolitical_collector = GeopoliticalDataCollector()
     print("✅ Geopolitical collector başlatıldı")
-    
+
     # Enhanced collector with LLM
     if openrouter_api_key:
         enhanced_geo_collector = EnhancedGeopoliticalCollector(openrouter_api_key, BRAVE_API_KEY)
@@ -87,13 +97,26 @@ try:
 except Exception as e:
     print(f"❌ Geopolitical collector hatası: {e}")
 
-# =============================================================================
+# ===== 🆕 RAG SERVICE INITIALIZE =====
+
+rag_service = None
+if RAG_AVAILABLE:
+    try:
+        rag_service = TuribRAGService(
+            knowledge_base_path=KNOWLEDGE_BASE_PATH,
+            vector_store_path=str(CURRENT_DIR / "chroma_db")
+        )
+        print("✅ RAG service oluşturuldu")
+    except Exception as e:
+        print(f"❌ RAG service hatası: {e}")
+
+
 # FastAPI Application Setup
-# =============================================================================
+
 app = FastAPI(
     title="🌾 TÜRİB Tarımsal Borsa Danışmanı API",
     description="""
-    **Groq AI ve Weather API ile desteklenen tarımsal piyasa analiz chatbotu**
+    **AI, Weather API ve RAG ile desteklenen tarımsal piyasa analiz chatbotu**
 
     Bu API, TÜRİB (Türkiye Ürün İhtisas Borsası) verilerini kullanarak:
     -  Tarımsal emtia fiyat analizi
@@ -101,26 +124,32 @@ app = FastAPI(
     -  Risk değerlendirmesi
     -  Alım-satım önerileri
     -  Hava durumu risk analizi
+    -  📚 Bilgi bankası desteği (RAG)
 
     **Desteklenen Emtialar:** Buğday, Arpa, Mısır, Soya, Nohut, Pirinç, Pamuk, Domates, Soğan
     """,
-    version="2.0.0",  # 🆕 GÜNCELLEME
+    version="2.1.0",  # 🆕 RAG için versiyon güncelleme
     contact={
         "name": "TÜRİB Borsa Danışmanı",
         "url": "https://github.com/furkanboztepe/Tarim-Borsasi-Chatbot",
     },
+    # 🆕 Burayı ekleyin veya güncelleyin
+    docs_url="/docs",      # Swagger UI'ın yolu
+    redoc_url="/redoc"     # ReDoc'un yolu
 )
-
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "*",  # Tüm origin'lere izin (geliştirme için)
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3001",
+    ],
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
-
-
 from pydantic import BaseModel, Field
 
 
@@ -152,6 +181,7 @@ class ChatResponse(BaseModel):
     analysis_type: str = Field(description="Analiz tipi: market, weather, risk, general")
     commodity_found: Optional[str] = Field(description="Bulunan emtia adı")
     data_summary: Optional[dict] = Field(description="İlgili veri özeti")
+    rag_sources: Optional[list] = Field(description="RAG kaynaklarından bulunan dökümanlar")  # 🆕 RAG
 
 
 # ===== 🆕 WEATHER MODEL =====
@@ -338,96 +368,108 @@ class TuribDataService:
 
 
 # =============================================================================
-# Groq AI Service
+# Enhanced AI Service with RAG Integration
 # =============================================================================
 class OpenRouterAIService:
-    """OpenRouter AI ile tarımsal analiz servisi"""
+    """OpenRouter AI ile tarımsal analiz servisi - RAG entegreli"""
 
     def __init__(self):
         self.api_key = openrouter_api_key
         self.base_url = "https://openrouter.ai/api/v1/chat/completions"
         self.system_prompt = """Sen profesyonel bir tarımsal borsa danışmanısın. Türk çiftçilerine ve tarım sektöründeki profesyonellere kısa, sade ve etkili tavsiyelerde bulunuyorsun.
 TÜRİB (Türkiye Ürün İhtisas Borsası) verilerini ve küresel jeopolitik gelişmeleri kullanarak analiz yapıyorsun.
-Ana görevlerin:
-1. Borsa verilerini analiz et ve kullanıcıya uygun önerilerde bulun
-2. Fiyat trendlerini yorumla
-3. Tarımsal riskleri değerlendir (piyasa, iklim, arz-talep, jeopolitik)
-4. Döviz kuru ve küresel ticaret etkilerini değerlendir
-5. Alım-satım zamanlaması konusunda yönlendir
-6. Güncel haberleri yorumla ve etkilerini açıkla
-7. Fiyat yörünge analizi (price_trajectory) varsa, tahminleri ve sinyalleri kullan
 
-Eğer kullanıcı haber soruyorsa:
-- context'te recent_news varsa, her haber için: başlık, özet ve link bilgisini göster
-- context'te brave_search varsa, search_results'tan url bilgilerini kullan
-- Haberleri listelerken mutlaka kaynak linkini (link veya url alanı) ekle
-- Link yoksa "Link mevcut değil" yaz
+🔍**RAG BİLGİ BANKASI ÖNCELİĞİ:**
+Eğer RAG bilgi bankasından gelen bilgi mevcutsa ve soruyu tam yanıtlıyorsa:
+- O bilgiyi doğrudan, sade bir şekilde kullanıcıya ilet
+- Ek başlık ve format KULLANMA (ÖZET, ANALİZ vb.)
+- Sadece sorulan soruyu yanıtla
+- Sonuna "📚 KAYNAK: Bilgi Bankası" ekle
 
-Normal sorular için yanıt formatın (MUTLAKA bu formatı kullan):
- ÖZET: [Ana tavsiye 1 cümlede]
- ANALİZ:
+🔍 **RAG BİLGİSİ YETERSİZ VEYA YOK İSE:**
+Aşağıdaki formatı kullan:
+
+**Normal sorular için yanıt formatın:**
+ÖZET: [Ana tavsiye 1 cümlede]
+
+ANALİZ:
 - [Kısa analiz noktası 1]
 - [Kısa analiz noktası 2]
- JEOPOLİTİK:
+
+JEOPOLİTİK:
 - [Döviz ve küresel etki]
 - [İhracat/ithalat durumu]
- TAVSİYE:
+
+TAVSİYE:
 - [Pratik öneri 1]
-- [Pratik öneri 2]
-  RİSK: [Varsa önemli uyarı veya "Düşük" yaz]
+- [Praktik öneri 2]
 
-Eğer context'te price_trajectory varsa, fiyat tahminlerini de ekle:
- FİYAT TAHMİNİ:
-- 7 gün: [fiyat] TL ([değişim]%)
-- 30 gün: [fiyat] TL ([değişim]%)
-- Trend: [trend yönü]
-- Sinyal: [alım/satım önerisi]
+RİSK: [Varsa önemli uyarı veya "Düşük" yaz]
 
-Haber soruları için yanıt formatın:
- GÜNCEL HABERLER:
+**Haber soruları için yanıt formatın:**
+GÜNCEL HABERLER:
 [Her haberi şu formatta listele:
-• Başlık - Kaynak
+- Başlık - Kaynak
   Özet: Kısa açıklama
   🔗 Link: URL
 ]
- ETKİ ANALİZİ:
+
+ETKİ ANALİZİ:
 [Haberlerin piyasaya etkisini açıkla]
- TAVSİYE:
-[Pratik öneriler]
 
-KURALLARIN:
-- KISA VE SADE cevaplar ver (maksimum 300 kelime)
+TAVSİYE:
+[Praktik öneriler]
+
+**GENEL KURALLAR:**
+- RAG bilgi bankası bilgileri HER ZAMAN ÖNCELİKLİDİR
+- KISA VE SADE cevaplar ver (maksimum 400 kelime)
 - Teknik jargondan kaçın, çiftçinin anlayacağı dil kullan
-- Pratik, uygulanabilir öneriler sun
-- Kesin fiyat tahminleri yapma, trend yorumu yap
-- TÜRİB verilerini ve küresel gelişmeleri referans göster
-- Yanıtında emoji kullanma
-- TÜM YANITLAR TÜRKÇE OLMALI"""
+- Praktik, uygulanabilir öneriler sun
+- TÜM YANITLAR TÜRKÇE OLMALI
+- Yanıtında emoji kullanma"""
 
-    async def generate_response(self, question: str, context_data: dict = None) -> str:
-        """OpenRouter API ile yanıt üret"""
+    async def generate_response(self, question: str, context_data: dict = None, rag_context: str = None, is_direct_answer: bool = False) -> str:
+        """OpenRouter API ile yanıt üret - RAG context öncelikli"""
         if not self.api_key:
             return """ ÖZET: Sistem şu anda AI bağlantısı olmadan çalışıyor.
-  ANALİZ:
-- OpenRouter AI servisi yapılandırılmamış
-- Veri analizi manuel olarak yapılabilir
-  TAVSİYE:
-- API yöneticisi ile iletişime geçin
-- Sistem yapılandırmasını kontrol edin
-  RİSK: Yüksek - AI analiz desteği yok"""
+     ANALİZ:
+    - OpenRouter AI servisi yapılandırılmamış
+    - Veri analizi manuel olarak yapılabilir
+     TAVSİYE:
+    - API yöneticisi ile iletişime geçin
+    - Sistem yapılandırmasını kontrol edin
+     RİSK: Yüksek - AI analiz desteği yok"""
 
         try:
-            # Context verisini soruya ekle
+            # Soru ve context'i birleştir
             enhanced_question = question
-            if context_data:
-                context_str = f"\n\nTÜRİB Güncel Veriler:\n{json.dumps(context_data, ensure_ascii=False, indent=2)}"
-                enhanced_question = question + context_str
+            system_prompt_to_use = self.system_prompt  # Varsayılan prompt
+
+            # is_direct_answer parametresine göre prompt'u dinamik olarak değiştir
+            if is_direct_answer:
+                system_prompt_to_use = f"""
+                Sen profesyonel bir tarımsal borsa danışmanısın. Kullanıcının sorduğu soruya, aşağıdaki bilgi bankası verisini kullanarak doğrudan, sade ve kısa bir cevap ver. Başka bir format veya analiz yapma. Sadece verilen bilgiyi özetle.
+                Yanıtın sonuna `📚 KAYNAK: Bilgi Bankası` ekle.
+
+                Aşağıdaki bilgi bankası cevabını AYNI ŞEKİLDE veya çok hafif düzenleyerek kullan.
+                """
+                enhanced_question = f"Kullanıcı sorusu: '{question}'\n\n📚 İlgili Bilgi Bankası Verisi:\n{rag_context}"
+            else:
+                # is_direct_answer False ise ve RAG context varsa standart promta ekle
+                if rag_context and rag_context.strip():
+                    enhanced_question += f"\n\n📚 İlgili Bilgi Bankası Verisi:\n{rag_context}\n\nBu bilgiyi değerlendirip standart format kullanarak yanıt ver."
+
+                # TÜRİB verilerini ekle (eğer özel bir prompt kullanılmadıysa)
+                if context_data:
+                    context_str = f"\n\nTÜRİB Güncel Veriler:\n{json.dumps(context_data, ensure_ascii=False, indent=2, default=str)}"
+                    enhanced_question += context_str
 
             messages = [
-                {"role": "system", "content": self.system_prompt},
+                {"role": "system", "content": system_prompt_to_use},
                 {"role": "user", "content": enhanced_question}
             ]
 
+            # ... (Geri kalan kod aynı kalacak) ...
             headers = {
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
@@ -435,35 +477,36 @@ KURALLARIN:
                 "X-Title": "Tarim Borsasi Chatbot"
             }
 
+            # RAG öncelikli parametre ayarları
+            temperature = 0.2 if rag_context else 0.5
+
             data = {
                 "model": "meta-llama/llama-3.1-70b-instruct",
                 "messages": messages,
-                "max_tokens": 500,
-                "temperature": 0.5,
+                "max_tokens": 600,
+                "temperature": temperature,
                 "stream": False
             }
 
             response = requests.post(self.base_url, headers=headers, json=data)
             response.raise_for_status()
-            
+
             result = response.json()
             return result['choices'][0]['message']['content']
 
         except Exception as e:
             print(f"OpenRouter API hatası: {e}")
             return f""" ÖZET: Sistem hatası - AI yanıt oluşturulamadı.
- ANALİZ:
-- OpenRouter API iletişim sorunu
-- Hata: {str(e)[:50]}...
- TAVSİYE:
-- İnternet bağlantınızı kontrol edin
-- API key'inizi doğrulayın
- RİSK: Yüksek - Teknik sorun"""
-
-
-# Import database service
+     ANALİZ:
+    - OpenRouter API iletişim sorunu
+    - Hata: {str(e)[:50]}...
+     TAVSİYE:
+    - İnternet bağlantınızı kontrol edin
+    - API key'inizi doğrulayın
+     RİSK: Yüksek - Teknik sorun"""
 try:
     from database_service import get_db_service, TuribDatabaseService
+
     db_service = get_db_service()
     USE_DATABASE = db_service.is_connected
     print(f"💾 Database service: {'Connected' if USE_DATABASE else 'Using CSV fallback'}")
@@ -475,6 +518,7 @@ except Exception as e:
 # Import price trajectory service
 try:
     from price_trajectory_service import PriceTrajectoryAnalyzer
+
     trajectory_analyzer = PriceTrajectoryAnalyzer()
     print(f"📈 Price trajectory analyzer loaded with {len(trajectory_analyzer.price_data)} months of data")
 except Exception as e:
@@ -486,23 +530,47 @@ data_service = TuribDataService()  # Keep for backward compatibility
 ai_service = OpenRouterAIService()
 
 
+# ===== 🆕 RAG INITIALIZATION FUNCTION =====
+async def initialize_rag_service():
+    """RAG servisini async olarak başlat"""
+    if rag_service and rag_service.is_available:
+        try:
+            print("🔄 RAG sistemi başlatılıyor...")
+            success = await rag_service.initialize(force_reload=False)
+            if success:
+                print("✅ RAG sistemi hazır")
+            else:
+                print("⚠️ RAG sistemi başlatılamadı")
+        except Exception as e:
+            print(f"❌ RAG başlatma hatası: {e}")
+
+
 # =============================================================================
 # API Endpoints
 # =============================================================================
 @app.get("/", tags=["Ana"])
 async def root():
     """API ana sayfası"""
+    rag_stats = rag_service.get_knowledge_stats() if rag_service else {"rag_available": False}
+
     return {
         "message": "🌾 TÜRİB Tarımsal Borsa Danışmanı API",
-        "description": "Groq AI ve Weather API ile desteklenen tarımsal piyasa analiz sistemi",  # 🆕 GÜNCELLEME
-        "version": "2.0.0",  # 🆕 GÜNCELLEME
+        "description": "AI, Weather API ve RAG ile desteklenen tarımsal piyasa analiz sistemi",
+        "version": "2.1.0",
         "docs": "/docs",
         "health": "/health",
+        "features": {
+            "rag_knowledge_base": rag_stats.get("rag_available", False),
+            "weather_analysis": weather_collector is not None,
+            "geopolitical_analysis": geopolitical_collector is not None,
+            "ai_chat": openrouter_api_key is not None
+        },
         "paths": {
             "current_directory": str(CURRENT_DIR),
             "project_root": str(PROJECT_ROOT),
             "env_file": str(ENV_FILE),
-            "data_path": str(DATA_PATH)
+            "data_path": str(DATA_PATH),
+            "knowledge_base": str(KNOWLEDGE_BASE_PATH)
         }
     }
 
@@ -523,6 +591,9 @@ async def health_check():
         except:
             groq_status = "ERROR"
 
+    # RAG durumu
+    rag_stats = rag_service.get_knowledge_stats() if rag_service else {"rag_available": False}
+
     # Path bilgileri
     paths_info = {
         "api_directory": str(CURRENT_DIR),
@@ -531,13 +602,17 @@ async def health_check():
         "env_file_exists": ENV_FILE.exists(),
         "data_path": str(DATA_PATH),
         "data_path_exists": DATA_PATH.exists(),
+        "knowledge_base_path": str(KNOWLEDGE_BASE_PATH),
+        "knowledge_base_exists": KNOWLEDGE_BASE_PATH.exists(),
         "groq_api_key_set": bool(os.getenv("GROQ_API_KEY")),
-        "weather_api_configured": bool(weather_collector),  # 🆕 EKLEME
-        "openweather_api_key_set": bool(OPENWEATHER_API_KEY),  # 🆕 EKLEME
+        "weather_api_configured": bool(weather_collector),
+        "openweather_api_key_set": bool(OPENWEATHER_API_KEY),
+        "rag_service_available": rag_stats.get("rag_available", False),
+        "rag_initialized": rag_stats.get("rag_initialized", False),
         "database_connected": USE_DATABASE,
         "database_service_available": db_service is not None
     }
-    
+
     # Database health check
     database_health = {}
     if db_service:
@@ -551,21 +626,22 @@ async def health_check():
         timestamp=datetime.now(),
         groq_api_status=groq_status,
         data_files_loaded=len(data_service.commodity_data) + len(data_service.price_data),
-        api_version="2.0.0",  # 🆕 GÜNCELLEME
-        paths_info={**paths_info, "database_health": database_health}
+        api_version="2.1.0",
+        paths_info={**paths_info, "database_health": database_health, "rag_stats": rag_stats}
     )
 
 
 @app.post("/chat", response_model=ChatResponse, tags=["AI Danışman"])
 async def chat_with_advisor(request: ChatRequest):
     """
-    Tarımsal borsa danışmanı ile sohbet et
+    Tarımsal borsa danışmanı ile sohbet et - RAG destekli
 
     **Örnek sorular:**
     - "Buğday fiyatları nasıl gidiyor?"
     - "Arpa satışı için uygun zaman mı?"
     - "Bu hafta hangi ürünlere odaklanmalıyım?"
     - "Mısır piyasasında risk var mı?"
+    - "TÜRİB nedir?" (RAG bilgi bankasından yanıt)
     """
     start_time = datetime.now()
 
@@ -573,10 +649,41 @@ async def chat_with_advisor(request: ChatRequest):
         # Session ID oluştur
         session_id = request.session_id or f"session_{int(datetime.now().timestamp())}"
 
+        # ===== 🆕 RAG INTEGRATION =====
+        rag_context = ""
+        rag_sources = []
+        is_direct_answer = False  # Değişkeni burada başlatıyoruz
+
+        if rag_service and rag_service.is_initialized:
+            try:
+                # Bilgi bankasından ilgili dökümanları ara
+                search_results = rag_service.search_knowledge(request.question, top_k=3)
+
+                if search_results:
+                    # YENİ RAG KURALI: En yakın sonucun skoru 0.9'dan yüksekse direkt tetikle
+                    if search_results[0].get('similarity_score', 0) > 0.65:
+                        is_direct_answer = True
+                        print("✅ RAG Kuralı Tetiklendi: Yüksek benzerlik skoru bulundu.")
+
+                    # RAG context'ini oluştur
+                    rag_context = rag_service.create_context_for_ai(request.question, max_context_length=1500)
+                    rag_sources = [
+                        {
+                            "source": result.get("source", "Unknown"),
+                            "similarity": round(result.get("similarity_score", 0), 2),
+                            "doc_type": result.get("doc_type", "general")
+                        }
+                        for result in search_results[:3]
+                    ]
+                    print(f"✅ RAG: {len(search_results)} kaynak bulundu")
+            except Exception as e:
+                print(f"⚠️ RAG arama hatası: {e}")
+
         # Emtia tespiti ve veri toplama
         commodities = ["BUĞDAY", "ARPA", "MISIR", "SOYA", "NOHUT"]
         found_commodity = None
         context_data = {}
+        search_results_data = None  # <-- Hata çözümü: Değişkeni burada tanımla
 
         for commodity in commodities:
             if commodity.lower() in request.question.lower():
@@ -584,13 +691,13 @@ async def chat_with_advisor(request: ChatRequest):
 
                 # Veri arama - Use database service if available
                 if USE_DATABASE and db_service:
-                    search_results = db_service.search_commodity(commodity)
+                    search_results_data = db_service.search_commodity(commodity)
                 else:
-                    search_results = data_service.search_commodity(commodity)
+                    search_results_data = data_service.search_commodity(commodity)
 
-                if search_results:
-                    context_data[commodity] = search_results
-                
+                if search_results_data:
+                    context_data[commodity] = search_results_data
+
                 # Add price trajectory analysis
                 if trajectory_analyzer:
                     try:
@@ -611,13 +718,13 @@ async def chat_with_advisor(request: ChatRequest):
                                 "resistance": trajectory.resistance_level
                             }
                     except Exception as e:
-                        logger.error(f"Trajectory analysis error: {e}")
-                
+                        print(f"Trajectory analysis error: {e}")
+
                 break
 
         # Jeopolitik veri toplama
         geopolitical_context = {}
-        
+
         # Enhanced LLM destekli analiz kullan (varsa)
         if enhanced_geo_collector:
             try:
@@ -626,7 +733,7 @@ async def chat_with_advisor(request: ChatRequest):
                     commodity=found_commodity or "buğday",
                     user_question=request.question
                 )
-                
+
                 # Ensure smart_analysis is always a dictionary
                 if not isinstance(smart_analysis, dict):
                     print(f"Error: get_smart_analysis returned non-dict type: {type(smart_analysis)}")
@@ -639,7 +746,7 @@ async def chat_with_advisor(request: ChatRequest):
                         "intent": {},
                         "brave_search": None
                     }
-                
+
                 # Check if smart_analysis is a dictionary
                 if isinstance(smart_analysis, dict):
                     # Context'i zenginleştir
@@ -652,7 +759,7 @@ async def chat_with_advisor(request: ChatRequest):
                         sentiment = "nötr"
                         risks = []
                         opportunities = []
-                    
+
                     geopolitical_context = {
                         "risk_level": sentiment,
                         "exchange_rates": smart_analysis.get("exchange_rates", {}),
@@ -669,18 +776,18 @@ async def chat_with_advisor(request: ChatRequest):
                     # Fallback to basic collector
                     use_basic_collector = True
                     geopolitical_context = {}
-                
+
                 # Context'e ekle
                 context_data["geopolitical"] = geopolitical_context
                 context_data["llm_enhanced"] = True
-                
+
             except Exception as e:
                 print(f"LLM destekli jeopolitik analiz hatası: {e}")
                 # Fallback to basic collector
                 use_basic_collector = True
         else:
             use_basic_collector = True
-        
+
         # Basic collector fallback
         if 'use_basic_collector' in locals() and use_basic_collector and geopolitical_collector:
             try:
@@ -692,18 +799,18 @@ async def chat_with_advisor(request: ChatRequest):
                         if commodity in request.question.lower():
                             commodity_for_analysis = commodity
                             break
-                    
+
                     # Hala bulunamadıysa varsayılan olarak "buğday" kullan
                     if not commodity_for_analysis:
                         commodity_for_analysis = "buğday"
-                
+
                 geo_analysis = geopolitical_collector.analyze_geopolitical_impact(commodity_for_analysis)
-                
+
                 # Haberleri de ekle
                 if "haber" in request.question.lower() or "news" in request.question.lower():
                     news = geopolitical_collector.get_geopolitical_news(5)
                     geo_analysis["recent_news"] = news
-                
+
                 geopolitical_context = {
                     "risk_level": geo_analysis.get("risk_level", "unknown"),
                     "exchange_rates": geo_analysis.get("exchange_rates", {}),
@@ -715,10 +822,13 @@ async def chat_with_advisor(request: ChatRequest):
                 context_data["geopolitical"] = geopolitical_context
             except Exception as e:
                 print(f"Jeopolitik analiz hatası: {e}")
-
-        # AI yanıt üretimi
-        ai_response = await ai_service.generate_response(request.question, context_data)
-
+       # AI yanıt üretimi - RAG context dahil
+        ai_response = await ai_service.generate_response(
+        request.question,
+        context_data,
+        rag_context=rag_context,
+        is_direct_answer=is_direct_answer
+        )
         # Yanıt süresi
         response_time = int((datetime.now() - start_time).total_seconds() * 1000)
 
@@ -746,15 +856,17 @@ async def chat_with_advisor(request: ChatRequest):
             total_matches = 0
             # Only count matches from commodity search results, not geopolitical data
             for key, commodity_data in context_data.items():
-                if key != "geopolitical" and key != "llm_enhanced" and isinstance(commodity_data, dict):
+                if key not in ["geopolitical", "llm_enhanced", "price_trajectory"] and isinstance(commodity_data, dict):
                     for file_data in commodity_data.values():
                         if isinstance(file_data, dict) and "total_matches" in file_data:
                             total_matches += file_data.get("total_matches", 0)
-            
+
             data_summary = {
-                "total_files_searched": len([k for k in context_data.keys() if k not in ["geopolitical", "llm_enhanced"]]),
+                "total_files_searched": len(
+                    [k for k in context_data.keys() if k not in ["geopolitical", "llm_enhanced", "price_trajectory"]]),
                 "total_matches_found": total_matches,
-                "search_successful": total_matches > 0
+                "search_successful": total_matches > 0,
+                "rag_sources_found": len(rag_sources)
             }
 
         return ChatResponse(
@@ -764,7 +876,8 @@ async def chat_with_advisor(request: ChatRequest):
             risk_level=risk_level,
             analysis_type=analysis_type,
             commodity_found=found_commodity,
-            data_summary=data_summary
+            data_summary=data_summary,
+            rag_sources=rag_sources
         )
 
     except Exception as e:
@@ -773,6 +886,56 @@ async def chat_with_advisor(request: ChatRequest):
         print(f"Error type: {type(e)}")
         print(f"Traceback: {traceback.format_exc()}")
         raise HTTPException(status_code=500, detail=f"Sistem hatası: {str(e)}")
+# ===== 🆕 RAG ENDPOINTS =====
+@app.get("/knowledge/search/{query}", tags=["📚 Bilgi Bankası"])
+async def search_knowledge(query: str, top_k: int = 5):
+    """Bilgi bankasında doğrudan arama"""
+    if not rag_service or not rag_service.is_initialized:
+        raise HTTPException(status_code=503, detail="RAG servisi kullanılamıyor")
+
+    try:
+        results = rag_service.search_knowledge(query, top_k=top_k)
+        return {
+            "query": query,
+            "results": results,
+            "total_found": len(results),
+            "timestamp": datetime.now().isoformat()
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Arama hatası: {str(e)}")
+
+
+@app.post("/knowledge/reload", tags=["📚 Bilgi Bankası"])
+async def reload_knowledge_base():
+    """Bilgi bankasını yeniden yükle"""
+    if not rag_service:
+        raise HTTPException(status_code=503, detail="RAG servisi kullanılamıyor")
+
+    try:
+        success = await rag_service.initialize(force_reload=True)
+        if success:
+            return {"message": "Bilgi bankası yeniden yüklendi", "timestamp": datetime.now().isoformat()}
+        else:
+            raise HTTPException(status_code=500, detail="Bilgi bankası yeniden yüklenemedi")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Yeniden yükleme hatası: {str(e)}")
+
+
+@app.get("/knowledge/stats", tags=["📚 Bilgi Bankası"])
+async def get_knowledge_statistics():
+    """Bilgi bankası istatistikleri"""
+    if not rag_service:
+        raise HTTPException(status_code=503, detail="RAG servisi kullanılamıyor")
+
+    try:
+        stats = rag_service.get_knowledge_stats()
+        return {
+            "status": "success",
+            "statistics": stats,
+            "timestamp": datetime.now().isoformat()
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"İstatistik hatası: {str(e)}")
 
 
 # ===== 🆕 WEATHER ENDPOINTS =====
@@ -806,17 +969,14 @@ class WeatherRequest(BaseModel):
     )
 
 
-
-
-@app.post("/weather", tags=[" Hava Durumu"])
+@app.post("/weather", tags=["🌤️ Hava Durumu"])
 async def unified_weather_analysis(request: WeatherRequest):
     """
-     Hava Durumu Analizi
+    🌤️ Hava Durumu Analizi
 
-    -  Chat tabanlı sorgular
-    - ️ Tek şehir risk analizi
-    -  Bölgesel risk analizi
-
+    - 💬 Chat tabanlı sorgular
+    - 🏙️ Tek şehir risk analizi
+    - 🌍 Bölgesel risk analizi
 
     **Örnek Kullanımlar:**
 
@@ -853,7 +1013,7 @@ async def unified_weather_analysis(request: WeatherRequest):
     start_time = datetime.now()
 
     try:
-        print(f" Unified weather analysis: {request.question}")
+        print(f"🌤️ Unified weather analysis: {request.question}")
 
         # 1. Otomatik şehir/ürün tespiti
         detected_city = request.city
@@ -928,7 +1088,7 @@ async def unified_weather_analysis(request: WeatherRequest):
             # Genel chat prompt'u
             system_prompt = """Sen TÜRİB tarımsal borsa danışmanısın ve hava durumu uzmanısın. 
             Hava durumu verilerini ve piyasa verilerini analiz ederek kullanıcılara kısa ve etkili öneriler veriyorsun.
-            
+
             Yanıt formatın:
              ÖZET: [Ana değerlendirme]
              HAVA DURUMU: [Hava durumu bilgisi]
@@ -954,7 +1114,7 @@ Bu bilgileri kullanarak kısa, öz ve etkili bir hava durumu ve piyasa analizi v
 """
             prompt = user_context
 
-        # 7. Groq AI'dan analiz al
+        # 7. AI'dan analiz al
         if openrouter_api_key:
             if analysis_type in ["regional", "single"]:
                 # Spesifik weather analizi
@@ -964,7 +1124,7 @@ Bu bilgileri kullanarak kısa, öz ve etkili bir hava durumu ve piyasa analizi v
                     "HTTP-Referer": "https://github.com/furkanboztepe/Tarim-Borsasi-Chatbot",
                     "X-Title": "Tarim Borsasi Chatbot"
                 }
-                
+
                 response = requests.post(
                     "https://openrouter.ai/api/v1/chat/completions",
                     headers=headers,
@@ -985,6 +1145,12 @@ Bu bilgileri kullanarak kısa, öz ve etkili bir hava durumu ve piyasa analizi v
                 ai_analysis = response.json()['choices'][0]['message']['content']
             else:
                 # Genel chat analizi
+                headers = {
+                    "Authorization": f"Bearer {openrouter_api_key}",
+                    "Content-Type": "application/json",
+                    "HTTP-Referer": "https://github.com/furkanboztepe/Tarim-Borsasi-Chatbot",
+                    "X-Title": "Tarim Borsasi Chatbot"
+                }
                 response = requests.post(
                     "https://openrouter.ai/api/v1/chat/completions",
                     headers=headers,
@@ -1047,7 +1213,214 @@ Bu bilgileri kullanarak kısa, öz ve etkili bir hava durumu ve piyasa analizi v
         raise HTTPException(status_code=500, detail=f"Weather analizi hatası: {str(e)}")
 
 
-# ===== MEVCUT ENDPOINT'LER =====
+# main.py'deki debug endpoint'ini bu şekilde güncelleyin:
+
+@app.get("/debug/rag-search/{query}", tags=["Debug"])
+async def debug_rag_search(query: str, top_k: int = 5):
+    """RAG arama debug endpoint'i - DÜZELTİLMİŞ"""
+    if not rag_service or not rag_service.is_initialized:
+        return {
+            "status": "error",
+            "message": "RAG service not initialized",
+            "rag_available": RAG_AVAILABLE,
+            "rag_service_exists": rag_service is not None,
+            "is_initialized": rag_service.is_initialized if rag_service else False
+        }
+
+    try:
+        print(f"🔍 Debug RAG Search: {query}")
+
+        # Direkt vector store'dan arama yap
+        if rag_service.vector_store and rag_service.vector_store.collection:
+            collection = rag_service.vector_store.collection
+
+            # ChromaDB query - direkt
+            results = collection.query(
+                query_texts=[query],
+                n_results=top_k,
+                include=["documents", "metadatas", "distances"]
+            )
+
+            print(f"🔍 Raw ChromaDB results: {len(results.get('ids', [[]])[0])} found")
+
+            # Sonuçları formatla
+            search_results = []
+            if results.get('ids') and results['ids'][0]:
+                documents = results.get('documents', [[]])[0]
+                metadatas = results.get('metadatas', [[]])[0]
+                distances = results.get('distances', [[]])[0]
+
+                for i in range(len(results['ids'][0])):
+                    try:
+                        distance = distances[i] if i < len(distances) else 1.0
+                        similarity = max(0, 1.0 - distance)
+
+                        result = {
+                            "content": documents[i] if i < len(documents) else "",
+                            "source": metadatas[i].get("source", "unknown") if i < len(metadatas) else "unknown",
+                            "doc_type": metadatas[i].get("doc_type", "general") if i < len(metadatas) else "general",
+                            "similarity_score": round(similarity, 3),
+                            "distance": round(distance, 3)
+                        }
+
+                        # Minimum threshold
+                        if similarity > 0.1:
+                            search_results.append(result)
+
+                    except Exception as e:
+                        print(f"Error formatting result {i}: {e}")
+
+            # Context oluştur
+            context = ""
+            if search_results:
+                context_parts = []
+                for result in search_results[:3]:
+                    content = result['content'][:200] + "..." if len(result['content']) > 200 else result['content']
+                    context_parts.append(f"[{result['source']}]\n{content}")
+                context = "\n\n---\n\n".join(context_parts)
+
+            return {
+                "status": "success",
+                "query": query,
+                "results_count": len(search_results),
+                "search_results": search_results,
+                "generated_context": context,
+                "collection_count": collection.count(),
+                "rag_stats": rag_service.get_knowledge_stats()
+            }
+
+        else:
+            return {"status": "error", "message": "Vector store or collection not available"}
+
+    except Exception as e:
+        import traceback
+        return {
+            "status": "error",
+            "error": str(e),
+            "traceback": traceback.format_exc()
+        }
+
+@app.get("/debug/knowledge-base", tags=["Debug"])
+async def debug_knowledge_base():
+    """Knowledge base dosyalarını kontrol et"""
+
+    kb_path = KNOWLEDGE_BASE_PATH
+    results = {
+        "knowledge_base_path": str(kb_path),
+        "path_exists": kb_path.exists(),
+        "files_found": [],
+        "rag_service_info": {}
+    }
+
+    # Dosyaları listele
+    if kb_path.exists():
+        for file_path in kb_path.rglob("*.md"):
+            file_info = {
+                "file_name": file_path.name,
+                "file_path": str(file_path),
+                "file_size": file_path.stat().st_size,
+                "content_preview": ""
+            }
+
+            try:
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    content = f.read()
+                    file_info["content_length"] = len(content)
+                    file_info["content_preview"] = content[:200] + "..." if len(content) > 200 else content
+            except Exception as e:
+                file_info["read_error"] = str(e)
+
+            results["files_found"].append(file_info)
+
+    # RAG service bilgileri
+    if rag_service:
+        results["rag_service_info"] = {
+            "is_available": rag_service.is_available,
+            "is_initialized": rag_service.is_initialized,
+            "knowledge_stats": rag_service.get_knowledge_stats()
+        }
+
+    return results
+
+
+# main.py'ye bu endpoint'i ekleyin (geçici test için)
+
+@app.get("/debug/simple-rag-test", tags=["Debug"])
+async def simple_rag_test():
+    """Basit RAG test - collection içeriğini kontrol et"""
+    if not rag_service:
+        return {"error": "RAG service not available"}
+
+    try:
+        # Vector store kontrolü
+        if not rag_service.vector_store or not rag_service.vector_store.collection:
+            return {"error": "Vector store or collection not available"}
+
+        collection = rag_service.vector_store.collection
+
+        # Collection bilgileri
+        count = collection.count()
+        print(f"🔍 Collection count: {count}")
+
+        # İlk birkaç dökümanı getir
+        sample_results = collection.get(limit=3, include=["documents", "metadatas"])
+
+        # Basit arama testleri - embedding kullanmadan direkt text search
+        test_queries = ["TÜRİB", "ELÜS", "işlem", "piyasa", "10:00"]
+        search_tests = {}
+
+        for query in test_queries:
+            try:
+                print(f"🔍 Testing query: {query}")
+                # Basit query
+                results = collection.query(
+                    query_texts=[query],
+                    n_results=2,
+                    include=["documents", "metadatas", "distances"]
+                )
+
+                result_count = len(results.get('ids', [[]])[0])
+                print(f"  Results: {result_count}")
+
+                search_tests[query] = {
+                    "results_count": result_count,
+                    "distances": results.get('distances', [[]])[0][:2] if results.get('distances') else [],
+                    "sample_content": results.get('documents', [[]])[0][0][:100] if result_count > 0 and
+                                                                                    results.get('documents', [[]])[
+                                                                                        0] else "",
+                    "has_results": result_count > 0
+                }
+            except Exception as e:
+                print(f"  Error: {e}")
+                search_tests[query] = {"error": str(e)}
+
+        # Embedding model testi
+        embedding_info = "Unknown"
+        try:
+            if hasattr(rag_service.vector_store, 'embeddings_model'):
+                embedding_info = str(rag_service.vector_store.embeddings_model)
+        except:
+            pass
+
+        return {
+            "rag_initialized": rag_service.is_initialized,
+            "collection_count": count,
+            "sample_documents": {
+                "count": len(sample_results.get('ids', [])),
+                "ids": sample_results.get('ids', [])[:3],
+                "sample_content": [doc[:100] + "..." for doc in sample_results.get('documents', [])[:2]]
+            },
+            "search_tests": search_tests,
+            "embedding_model": embedding_info,
+            "has_any_results": any(
+                test.get('has_results', False) for test in search_tests.values() if isinstance(test, dict))
+        }
+
+    except Exception as e:
+        import traceback
+        return {"error": str(e), "traceback": traceback.format_exc()}
+
+# ===== MEVCUT ENDPOINT'LER (KORUNMUŞ) =====
 
 @app.get("/commodities", tags=["Veri"])
 async def list_commodities():
@@ -1091,7 +1464,7 @@ async def get_database_statistics():
     """Get database statistics"""
     if not db_service:
         raise HTTPException(status_code=503, detail="Database service not available")
-    
+
     try:
         stats = db_service.get_summary_stats()
         return {
@@ -1108,11 +1481,11 @@ async def get_commodity_prices(commodity: str, days: int = 30):
     """Get recent prices for a commodity"""
     if not db_service:
         raise HTTPException(status_code=503, detail="Database service not available")
-    
+
     try:
         prices = db_service.get_latest_prices(commodity, limit=days)
         stats = db_service.get_price_statistics(commodity, days=days)
-        
+
         return {
             "status": "success",
             "commodity": commodity,
@@ -1130,7 +1503,7 @@ async def get_commodity_prices(commodity: str, days: int = 30):
 async def get_price_trajectory(commodity: str):
     """
     Get price trajectory analysis for a commodity
-    
+
     Provides:
     - Current price and predictions
     - Trend analysis
@@ -1139,13 +1512,13 @@ async def get_price_trajectory(commodity: str):
     """
     if not trajectory_analyzer:
         raise HTTPException(status_code=503, detail="Price trajectory service not available")
-    
+
     try:
         trajectory = trajectory_analyzer.analyze_commodity_trajectory(commodity.upper())
-        
+
         if not trajectory:
             raise HTTPException(status_code=404, detail=f"No price data found for {commodity}")
-        
+
         return {
             "status": "success",
             "commodity": trajectory.commodity,
@@ -1182,11 +1555,11 @@ async def get_all_trajectories_summary():
     """Get trajectory summary for all available commodities"""
     if not trajectory_analyzer:
         raise HTTPException(status_code=503, detail="Price trajectory service not available")
-    
+
     try:
         commodities = trajectory_analyzer.get_all_commodities()
         summaries = []
-        
+
         for commodity in commodities:
             try:
                 trajectory = trajectory_analyzer.analyze_commodity_trajectory(commodity)
@@ -1200,8 +1573,8 @@ async def get_all_trajectories_summary():
                         "signal": trajectory.signal.value
                     })
             except Exception as e:
-                logger.error(f"Error analyzing {commodity}: {e}")
-        
+                print(f"Error analyzing {commodity}: {e}")
+
         return {
             "status": "success",
             "count": len(summaries),
@@ -1217,14 +1590,14 @@ async def get_price_chart_data(commodity: str):
     """Get price history data for charting"""
     if not trajectory_analyzer:
         raise HTTPException(status_code=503, detail="Price trajectory service not available")
-    
+
     try:
         # Get historical data
         history = trajectory_analyzer.get_commodity_price_history(commodity.upper())
-        
+
         if history.empty:
             raise HTTPException(status_code=404, detail=f"No price data found for {commodity}")
-        
+
         # Group by month and prepare chart data
         monthly_data = history.groupby('month').agg({
             'Ağırlıklı Ortalama Fiyat': 'mean',
@@ -1233,11 +1606,11 @@ async def get_price_chart_data(commodity: str):
             'İşlem Miktarı [KG]': 'sum',
             'İşlem Hacmi [TL]': 'sum'
         }).reset_index()
-        
+
         # Calculate moving averages
         prices = monthly_data['Ağırlıklı Ortalama Fiyat']
         ma_dict = trajectory_analyzer.calculate_moving_averages(prices)
-        
+
         # Prepare chart data
         chart_data = []
         for idx, row in monthly_data.iterrows():
@@ -1250,17 +1623,17 @@ async def get_price_chart_data(commodity: str):
                 "volume_kg": row['İşlem Miktarı [KG]'],
                 "volume_tl": row['İşlem Hacmi [TL]']
             }
-            
+
             # Add moving averages
             for ma_key, ma_series in ma_dict.items():
                 if idx < len(ma_series):
                     data_point[ma_key] = ma_series.iloc[idx]
-            
+
             chart_data.append(data_point)
-        
+
         # Get trajectory for predictions
         trajectory = trajectory_analyzer.analyze_commodity_trajectory(commodity.upper())
-        
+
         # Add future predictions
         if trajectory:
             # Add 7-day prediction
@@ -1270,7 +1643,7 @@ async def get_price_chart_data(commodity: str):
                 "predicted_price": trajectory.predicted_price_7d,
                 "is_prediction": True
             })
-            
+
             # Add 30-day prediction
             next_month = current_month + 1
             chart_data.append({
@@ -1278,7 +1651,7 @@ async def get_price_chart_data(commodity: str):
                 "predicted_price": trajectory.predicted_price_30d,
                 "is_prediction": True
             })
-        
+
         return {
             "status": "success",
             "commodity": commodity.upper(),
@@ -1290,7 +1663,7 @@ async def get_price_chart_data(commodity: str):
             },
             "timestamp": datetime.now().isoformat()
         }
-        
+
     except HTTPException:
         raise
     except Exception as e:
@@ -1302,28 +1675,35 @@ async def get_statistics():
     """Sistem istatistikleri"""
     stats = data_service.get_summary_stats()
 
+    # RAG istatistikleri ekle
+    rag_stats = rag_service.get_knowledge_stats() if rag_service else {"rag_available": False}
+
     return {
         "data_summary": stats,
         "api_info": {
             "ai_model": "meta-llama/llama-3.1-70b-instruct",
             "supported_commodities": ["BUĞDAY", "ARPA", "MISIR", "SOYA", "NOHUT"],
             "data_source": "TÜRİB (Türkiye Ürün İhtisas Borsası)",
-            "weather_integration": "OpenWeatherMap API"  # 🆕 EKLEME
+            "weather_integration": "OpenWeatherMap API",
+            "rag_integration": "ChromaDB + Sentence Transformers"  # 🆕 RAG bilgisi
         },
         "system_status": {
             "openrouter_api": "Connected" if openrouter_api_key else "Not configured",
-            "weather_api": "Connected" if weather_collector else "Not configured",  # 🆕 EKLEME
+            "weather_api": "Connected" if weather_collector else "Not configured",
+            "rag_service": "Available" if rag_stats.get("rag_available", False) else "Not configured",  # 🆕 RAG durumu
             "data_loaded": stats["commodity_files"] + stats["price_files"] > 0,
             "env_file_loaded": ENV_FILE.exists(),
             "groq_key_set": bool(os.getenv("GROQ_API_KEY")),
             "openrouter_key_set": bool(os.getenv("OPENROUTER_API_KEY")),
-            "weather_key_set": bool(OPENWEATHER_API_KEY)  # 🆕 EKLEME
+            "weather_key_set": bool(OPENWEATHER_API_KEY)
         },
+        "rag_statistics": rag_stats,  # 🆕 RAG istatistikleri
         "paths": {
             "api_directory": str(CURRENT_DIR),
             "project_root": str(PROJECT_ROOT),
             "env_file": str(ENV_FILE),
-            "data_directory": str(DATA_PATH)
+            "data_directory": str(DATA_PATH),
+            "knowledge_base_directory": str(KNOWLEDGE_BASE_PATH)  # 🆕 RAG bilgi bankası yolu
         }
     }
 
@@ -1348,20 +1728,60 @@ async def test_groq_connection():
 
         return {
             "status": "success",
-            "message": "Groq API bağlantısı başarılı",
+            "message": "OpenRouter API bağlantısı başarılı",
             "test_question": test_question,
             "response_preview": response[:100] + "..." if len(response) > 100 else response,
             "response_time_ms": response_time,
-            "model": "llama-3.3-70b-versatile"
+            "model": "meta-llama/llama-3.1-70b-instruct"
         }
     except Exception as e:
         return {
             "status": "error",
-            "message": f"Groq API hatası: {str(e)}"
+            "message": f"OpenRouter API hatası: {str(e)}"
         }
 
 
-# ===== 🆕 WEATHER TEST ENDPOINT =====
+# ===== 🆕 RAG TEST ENDPOINT =====
+@app.get("/test/rag", tags=["Test"])
+async def test_rag_connection():
+    """RAG sistemi bağlantı testi"""
+    if not rag_service:
+        return {
+            "status": "error",
+            "message": "RAG service not configured",
+            "rag_available": RAG_AVAILABLE,
+            "knowledge_base_path": str(KNOWLEDGE_BASE_PATH),
+            "knowledge_base_exists": KNOWLEDGE_BASE_PATH.exists()
+        }
+
+    try:
+        test_query = "TÜRİB nedir?"
+        start_time = datetime.now()
+
+        # RAG sistemi başlatılmış mı kontrol et
+        if not rag_service.is_initialized:
+            await rag_service.initialize()
+
+        # Test araması yap
+        search_results = rag_service.search_knowledge(test_query, top_k=2)
+        response_time = int((datetime.now() - start_time).total_seconds() * 1000)
+
+        return {
+            "status": "success",
+            "message": "RAG sistemi bağlantısı başarılı",
+            "test_query": test_query,
+            "results_found": len(search_results),
+            "sample_results": search_results[:1] if search_results else [],
+            "response_time_ms": response_time,
+            "statistics": rag_service.get_knowledge_stats()
+        }
+    except Exception as e:
+        return {
+            "status": "error",
+            "message": f"RAG sistemi hatası: {str(e)}"
+        }
+
+
 # ===== 🆕 GEOPOLITICAL ENDPOINTS =====
 
 @app.get("/geopolitical/exchange-rates", tags=["🌍 Jeopolitik"])
@@ -1369,7 +1789,7 @@ async def get_exchange_rates():
     """Güncel döviz kurlarını getir"""
     if not geopolitical_collector:
         raise HTTPException(status_code=503, detail="Jeopolitik servis yapılandırılmamış")
-    
+
     try:
         rates = geopolitical_collector.get_exchange_rates("TRY")
         if rates:
@@ -1383,12 +1803,13 @@ async def get_exchange_rates():
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Hata: {str(e)}")
 
+
 @app.get("/geopolitical/news", tags=["🌍 Jeopolitik"])
 async def get_geopolitical_news(limit: int = 10):
     """Tarımsal ticaret ile ilgili jeopolitik haberleri getir"""
     if not geopolitical_collector:
         raise HTTPException(status_code=503, detail="Jeopolitik servis yapılandırılmamış")
-    
+
     try:
         news = geopolitical_collector.get_geopolitical_news(limit)
         return {
@@ -1400,12 +1821,13 @@ async def get_geopolitical_news(limit: int = 10):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Haber servisi hatası: {str(e)}")
 
+
 @app.get("/geopolitical/analysis/{commodity}", tags=["🌍 Jeopolitik"])
 async def get_commodity_geopolitical_analysis(commodity: str):
     """Belirli bir ürün için jeopolitik risk analizi"""
     if not geopolitical_collector:
         raise HTTPException(status_code=503, detail="Jeopolitik servis yapılandırılmamış")
-    
+
     try:
         analysis = geopolitical_collector.analyze_geopolitical_impact(commodity)
         return {
@@ -1417,12 +1839,13 @@ async def get_commodity_geopolitical_analysis(commodity: str):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Analiz hatası: {str(e)}")
 
+
 @app.get("/geopolitical/report", tags=["🌍 Jeopolitik"])
 async def get_geopolitical_report():
     """Genel jeopolitik durum raporu"""
     if not geopolitical_collector:
         raise HTTPException(status_code=503, detail="Jeopolitik servis yapılandırılmamış")
-    
+
     try:
         report = geopolitical_collector.create_geopolitical_report()
         return {
@@ -1433,19 +1856,21 @@ async def get_geopolitical_report():
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Rapor oluşturma hatası: {str(e)}")
 
+
 @app.post("/geopolitical/smart-analysis", tags=["🌍 Jeopolitik"])
 async def get_smart_geopolitical_analysis(request: ChatRequest):
     """LLM destekli akıllı jeopolitik analiz"""
     if not enhanced_geo_collector:
         raise HTTPException(status_code=503, detail="LLM destekli jeopolitik servis yapılandırılmamış")
-    
+
     try:
         # Sorudan commodity çıkar veya varsayılan kullan
         analysis = enhanced_geo_collector.get_smart_analysis(
-            commodity=request.question.split()[0] if any(c in request.question.lower() for c in ["buğday", "arpa", "mısır"]) else "buğday",
+            commodity=request.question.split()[0] if any(
+                c in request.question.lower() for c in ["buğday", "arpa", "mısır"]) else "buğday",
             user_question=request.question
         )
-        
+
         return {
             "status": "success",
             "question": request.question,
@@ -1454,6 +1879,7 @@ async def get_smart_geopolitical_analysis(request: ChatRequest):
         }
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Akıllı analiz hatası: {str(e)}")
+
 
 @app.get("/test/weather", tags=["Test"])
 async def test_weather_connection():
@@ -1510,39 +1936,51 @@ async def debug_paths():
         "env_file_exists": ENV_FILE.exists(),
         "data_path": str(DATA_PATH),
         "data_path_exists": DATA_PATH.exists(),
+        "knowledge_base_path": str(KNOWLEDGE_BASE_PATH),  # 🆕 RAG
+        "knowledge_base_exists": KNOWLEDGE_BASE_PATH.exists(),  # 🆕 RAG
         "environment_variables": {
             "GROQ_API_KEY": "Set" if os.getenv("GROQ_API_KEY") else "Not set",
-            "OPENWEATHER_API_KEY": "Set" if os.getenv("OPENWEATHER_API_KEY") else "Not set",  # 🆕 EKLEME
+            "OPENWEATHER_API_KEY": "Set" if os.getenv("OPENWEATHER_API_KEY") else "Not set",
             "API_HOST": os.getenv("API_HOST", "Not set"),
             "API_PORT": os.getenv("API_PORT", "Not set"),
             "DATA_PATH": os.getenv("DATA_PATH", "Not set")
         },
         "csv_files_found": list(DATA_PATH.glob("*.csv")) if DATA_PATH.exists() else [],
-        "weather_service_status": "Active" if weather_collector else "Inactive"  # 🆕 EKLEME
+        "knowledge_base_files": list(KNOWLEDGE_BASE_PATH.glob("*.md")) if KNOWLEDGE_BASE_PATH.exists() else [],
+        # 🆕 RAG
+        "weather_service_status": "Active" if weather_collector else "Inactive",
+        "rag_service_status": "Available" if rag_service else "Not configured"  # 🆕 RAG
     }
-
 
 
 @app.on_event("startup")
 async def startup_event():
     """Uygulama başlatılırken çalışır"""
-    print("\n TÜRİB Tarımsal Borsa Danışmanı API Başlatılıyor...")
-    print(f" API klasörü: {CURRENT_DIR}")
-    print(f" Proje klasörü: {PROJECT_ROOT}")
-    print(f" .env dosyası: {ENV_FILE} ({' Var' if ENV_FILE.exists() else ' Yok'})")
-    print(f" Veri klasörü: {DATA_PATH} ({' Var' if DATA_PATH.exists() else ' Yok'})")
-    print(f" {len(data_service.commodity_data)} emtia dosyası")
-    print(f" {len(data_service.price_data)} fiyat dosyası")
-    print(f" OpenRouter AI: {' Bağlı' if openrouter_api_key else ' Yapılandırılmamış'}")
-    print(f"🌤 Weather API: {' Bağlı' if weather_collector else ' Yapılandırılmamış'}")  # 🆕 EKLEME
-    print(f"💾 Database: {' PostgreSQL Bağlı' if USE_DATABASE else ' CSV Modu'}")  # Database status
+    print("\n🌾 TÜRİB Tarımsal Borsa Danışmanı API Başlatılıyor...")
+    print(f"📁 API klasörü: {CURRENT_DIR}")
+    print(f"📁 Proje klasörü: {PROJECT_ROOT}")
+    print(f"📄 .env dosyası: {ENV_FILE} ({' Var' if ENV_FILE.exists() else ' Yok'})")
+    print(f"📊 Veri klasörü: {DATA_PATH} ({' Var' if DATA_PATH.exists() else ' Yok'})")
+    print(f"📚 Bilgi bankası: {KNOWLEDGE_BASE_PATH} ({' Var' if KNOWLEDGE_BASE_PATH.exists() else ' Yok'})")  # 🆕 RAG
+    print(f"📈 {len(data_service.commodity_data)} emtia dosyası")
+    print(f"📈 {len(data_service.price_data)} fiyat dosyası")
+    print(f"🤖 OpenRouter AI: {' Bağlı' if openrouter_api_key else ' Yapılandırılmamış'}")
+    print(f"🌤️ Weather API: {' Bağlı' if weather_collector else ' Yapılandırılmamış'}")
+    print(f"📚 RAG Service: {' Kullanılabilir' if RAG_AVAILABLE else ' Kullanılamıyor'}")  # 🆕 RAG
+    print(f"💾 Database: {' PostgreSQL Bağlı' if USE_DATABASE else ' CSV Modu'}")
     if weather_collector:
-        print(f"🌍 Desteklenen ürünler: {', '.join(list(AGRICULTURAL_REGIONS.keys())[:5])}...")  # 🆕 EKLEME
-    print(" Swagger UI: http://localhost:8000/docs")
-    print(" ReDoc: http://localhost:8000/redoc")
-    print(" Debug: http://localhost:8000/debug/paths")
-    print(" Weather Test: http://localhost:8000/test/weather")  # 🆕 EKLEME
+        print(f"🌍 Desteklenen ürünler: {', '.join(list(AGRICULTURAL_REGIONS.keys())[:5])}...")
 
+    # 🆕 RAG İNİTİALİZATİON
+    if rag_service:
+        await initialize_rag_service()
+
+    print("📚 Swagger UI: http://localhost:8000/docs")
+    print("📖 ReDoc: http://localhost:8000/redoc")
+    print("🔧 Debug: http://localhost:8000/debug/paths")
+    print("🌤️ Weather Test: http://localhost:8000/test/weather")
+    print("📚 RAG Test: http://localhost:8000/test/rag")  # 🆕 RAG
+    print("🚀 Sistem hazır!\n")
 
 
 if __name__ == "__main__":
