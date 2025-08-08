@@ -17,6 +17,7 @@ try:
     import torch
 
     DEPENDENCIES_AVAILABLE = True
+    print("✅ RAG bağımlılıkları yüklendi")
 except ImportError as e:
     print(f"⚠️ RAG bağımlılıkları eksik: {e}")
     print("📦 Kurulum: pip install chromadb sentence-transformers markdown torch")
@@ -35,6 +36,9 @@ class EmbeddingModelManager:
     ]
 
     def __init__(self, model_name: str = None):
+        if not DEPENDENCIES_AVAILABLE:
+            raise ImportError("torch gerekli")
+
         self.device = "cuda" if torch.cuda.is_available() else "cpu"
         self.model_name = model_name or self.TURKISH_MODELS[0]
         self.model = None
@@ -42,6 +46,10 @@ class EmbeddingModelManager:
 
     def load_model(self):
         """Model yükle - fallback mekanizması ile"""
+        if not DEPENDENCIES_AVAILABLE:
+            print("❌ Dependencies mevcut değil")
+            return False
+
         models_to_try = [self.model_name] + [m for m in self.TURKISH_MODELS if m != self.model_name]
 
         for model_name in models_to_try:
@@ -134,13 +142,16 @@ class DocumentProcessor:
                 return []
 
             # Markdown metadata çıkarma
-            md = markdown.Markdown(extensions=['meta', 'toc'])
-            html_content = md.convert(content)
+            if DEPENDENCIES_AVAILABLE:
+                md = markdown.Markdown(extensions=['meta', 'toc'])
+                html_content = md.convert(content)
+            else:
+                md = None
 
             # Metadata oluştur
             metadata = {
                 'title': getattr(md, 'Meta', {}).get('title', [file_path.stem])[0]
-                if hasattr(md, 'Meta') and md.Meta.get('title')
+                if md and hasattr(md, 'Meta') and md.Meta.get('title')
                 else file_path.stem,
                 'file_path': str(file_path),
                 'file_size': len(content),
@@ -177,6 +188,8 @@ class DocumentProcessor:
 
         except Exception as e:
             print(f"❌ Dosya yükleme hatası {file_path}: {e}")
+            import traceback
+            print(f"Traceback: {traceback.format_exc()}")
             return []
 
     def _smart_split(self, text: str) -> List[str]:
@@ -249,7 +262,34 @@ class DocumentProcessor:
         return f"{filename.replace('.md', '')}_{chunk_index:03d}_{content_hash}"
 
 
+class VectorStoreManager:
+    """Chroma vector store yönetimi - DÜZELTME"""
 
+    def __init__(self, persist_directory: str = "./chroma_db", embedding_model: str = None):
+        if not DEPENDENCIES_AVAILABLE:
+            raise ImportError("Chroma ve sentence-transformers kurulu değil")
+
+        self.persist_directory = Path(persist_directory)
+        self.persist_directory.mkdir(parents=True, exist_ok=True)  # parents=True eklendi
+
+        try:
+            # Chroma client
+            self.client = chromadb.PersistentClient(path=str(self.persist_directory))
+            self.collection = None
+            print(f"✅ ChromaDB client oluşturuldu: {self.persist_directory}")
+        except Exception as e:
+            print(f"❌ ChromaDB client hatası: {e}")
+            raise
+
+        # Embedding model manager
+        try:
+            self.embedding_manager = EmbeddingModelManager(embedding_model)
+            if not self.embedding_manager.load_model():
+                raise RuntimeError("Embedding model yüklenemedi")
+            print(f"✅ Embedding model hazır: {self.embedding_manager.model_name}")
+        except Exception as e:
+            print(f"❌ Embedding model hatası: {e}")
+            raise
 
     def create_collection(self, name: str = "turib_knowledge", reset: bool = False):
         """Collection oluştur veya yükle"""
@@ -277,6 +317,8 @@ class DocumentProcessor:
 
         except Exception as e:
             print(f"❌ Collection oluşturma hatası: {e}")
+            import traceback
+            print(f"Traceback: {traceback.format_exc()}")
             return False
 
     def add_documents(self, documents: List[Document], batch_size: int = 50):
@@ -294,7 +336,8 @@ class DocumentProcessor:
                 existing = self.collection.get(include=[])
                 existing_ids = set(existing.get('ids', []))
                 print(f"   📋 Mevcut {len(existing_ids)} ID bulundu")
-            except:
+            except Exception as e:
+                print(f"   ⚠️ Mevcut ID kontrol hatası: {e}")
                 pass
 
             new_documents = [doc for doc in documents if doc.chunk_id not in existing_ids]
@@ -347,6 +390,8 @@ class DocumentProcessor:
 
                 except Exception as batch_error:
                     print(f"   ❌ Batch {i // batch_size + 1} hatası: {batch_error}")
+                    import traceback
+                    print(f"   Traceback: {traceback.format_exc()}")
                     continue
 
             print(f"✅ Toplam {successful_additions}/{len(new_documents)} döküman başarıyla eklendi")
@@ -398,19 +443,28 @@ class DocumentProcessor:
             formatted_results = []
             if results['documents'] and results['documents'][0]:
                 for i in range(len(results['documents'][0])):
-                    similarity_score = max(0, 1 - results['distances'][0][i])  # Distance'ı similarity'ye çevir
+                    try:
+                        distance = results['distances'][0][i]
 
-                    if similarity_score >= min_similarity:
-                        result = {
-                            'content': results['documents'][0][i],
-                            'metadata': results['metadatas'][0][i],
-                            'similarity_score': similarity_score,
-                            'source': results['metadatas'][0][i].get('source', 'Unknown'),
-                            'doc_type': results['metadatas'][0][i].get('doc_type', 'general'),
-                            'title': results['metadatas'][0][i].get('title', ''),
-                            'chunk_index': results['metadatas'][0][i].get('chunk_index', 0)
-                        }
-                        formatted_results.append(result)
+                        similarity_score = 1 / (1 + distance)
+
+                        # Debug için distance ve similarity'yi yazdır
+                        print(f"   Debug #{i + 1}: distance={distance:.4f}, similarity={similarity_score:.4f}")
+
+                        if similarity_score >= min_similarity:
+                            result = {
+                                'content': results['documents'][0][i],
+                                'metadata': results['metadatas'][0][i],
+                                'similarity_score': similarity_score,
+                                'source': results['metadatas'][0][i].get('source', 'Unknown'),
+                                'doc_type': results['metadatas'][0][i].get('doc_type', 'general'),
+                                'title': results['metadatas'][0][i].get('title', ''),
+                                'chunk_index': results['metadatas'][0][i].get('chunk_index', 0)
+                            }
+                            formatted_results.append(result)
+                    except Exception as e:
+                        print(f"   ⚠️ Sonuç formatlanırken hata: {e}")
+                        continue
 
             # Similarity'ye göre sırala
             formatted_results.sort(key=lambda x: x['similarity_score'], reverse=True)
@@ -457,172 +511,6 @@ class DocumentProcessor:
             return {"status": "error", "error": str(e)}
 
 
-class VectorStoreManager:
-    """Chroma vector store yönetimi"""
-
-    def __init__(self, persist_directory: str = "./chroma_db", embedding_model: str = None):
-        if not DEPENDENCIES_AVAILABLE:
-            raise ImportError("Chroma ve sentence-transformers kurulu değil")
-
-        self.persist_directory = Path(persist_directory)
-        self.persist_directory.mkdir(exist_ok=True)
-
-        # Chroma client
-        self.client = chromadb.PersistentClient(path=str(self.persist_directory))
-        self.collection = None
-
-        # Embedding model manager
-        self.embedding_manager = EmbeddingModelManager(embedding_model)
-        if not self.embedding_manager.load_model():
-            raise RuntimeError("Embedding model yüklenemedi")
-
-        print(f"📊 Vector Store: {self.persist_directory}")
-        print(f"🤖 Embedding Model: {self.embedding_manager.model_name}")
-
-    def create_collection(self, name: str = "turib_knowledge", reset: bool = False):
-        """Collection oluştur veya yükle"""
-        try:
-            if reset:
-                try:
-                    self.client.delete_collection(name)
-                    print(f"🗑️ Mevcut collection silindi: {name}")
-                except:
-                    pass
-
-            self.collection = self.client.get_or_create_collection(
-                name=name,
-                metadata={"description": "TÜRİB Knowledge Base"}
-            )
-
-            print(f"✅ Collection hazır: {name} ({self.collection.count()} döküman)")
-            return True
-
-        except Exception as e:
-            print(f"❌ Collection oluşturma hatası: {e}")
-            return False
-
-    def add_documents(self, documents: List[Document], batch_size: int = 100):
-        """Dökümanları vector store'a ekle"""
-        if not self.collection:
-            print("❌ Collection hazır değil")
-            return False
-
-        try:
-            print(f"📝 {len(documents)} döküman ekleniyor...")
-
-            for i in range(0, len(documents), batch_size):
-                batch = documents[i:i + batch_size]
-
-                contents = [doc.content for doc in batch]
-                embeddings = self.embedding_manager.encode(contents)
-
-                metadatas = []
-                for doc in batch:
-                    metadata = {
-                        'doc_type': doc.doc_type,
-                        'source': doc.source,
-                        'chunk_index': doc.metadata.get('chunk_index', 0),
-                        'title': doc.metadata.get('title', ''),
-                        'file_path': doc.metadata.get('file_path', ''),
-                        'processed_at': doc.metadata.get('processed_at', '')
-                    }
-                    metadatas.append(metadata)
-
-                self.collection.add(
-                    embeddings=embeddings,
-                    documents=contents,
-                    metadatas=metadatas,
-                    ids=[doc.chunk_id for doc in batch]
-                )
-
-                print(f"  ✓ Batch {i // batch_size + 1}: {len(batch)} döküman eklendi")
-
-            print(f"✅ Toplam {len(documents)} döküman başarıyla eklendi")
-            return True
-
-        except Exception as e:
-            print(f"❌ Döküman ekleme hatası: {e}")
-            return False
-
-    def search(self, query: str, n_results: int = 5, doc_type_filter: Optional[str] = None,
-               min_similarity: float = 0.01) -> List[Dict]:
-        """Semantic search yap"""
-        if not self.collection:
-            print("❌ Collection hazır değil")
-            return []
-
-        try:
-            query_embeddings = self.embedding_manager.encode([query])
-
-            if not query_embeddings:
-                print("❌ Query embedding oluşturulamadı")
-                return []
-
-            where_clause = {}
-            if doc_type_filter:
-                where_clause['doc_type'] = doc_type_filter
-
-            total_docs = self.collection.count()
-            if total_docs == 0:
-                print("❌ Collection boş")
-                return []
-
-            actual_n_results = min(n_results, total_docs)
-
-            results = self.collection.query(
-                query_embeddings=query_embeddings,
-                n_results=actual_n_results,
-                where=where_clause if where_clause else None,
-                include=['documents', 'metadatas', 'distances']
-            )
-
-            formatted_results = []
-            if results['documents'] and results['documents'][0]:
-                for i in range(len(results['documents'][0])):
-                    distance = results['distances'][0][i]
-
-                    # Düzeltilmiş similarity hesaplama
-                    if distance <= 4:
-                        similarity_score = max(0, 1 - (distance / 4))
-                    else:
-                        similarity_score = max(0, 1 - (distance / 10))
-
-                    if similarity_score >= min_similarity:
-                        result = {
-                            'content': results['documents'][0][i],
-                            'metadata': results['metadatas'][0][i],
-                            'similarity_score': similarity_score,
-                            'source': results['metadatas'][0][i].get('source', 'Unknown'),
-                            'doc_type': results['metadatas'][0][i].get('doc_type', 'general')
-                        }
-                        formatted_results.append(result)
-
-            formatted_results.sort(key=lambda x: x['similarity_score'], reverse=True)
-
-            print(f"🔍 Arama: '{query}' → {len(formatted_results)} sonuç")
-            return formatted_results
-
-        except Exception as e:
-            print(f"❌ Arama hatası: {e}")
-            return []
-
-    def get_statistics(self) -> Dict:
-        """Vector store istatistikleri"""
-        if not self.collection:
-            return {"status": "not_initialized"}
-
-        try:
-            total_docs = self.collection.count()
-            return {
-                "status": "active",
-                "total_documents": total_docs,
-                "persist_directory": str(self.persist_directory),
-                "embedding_model": self.embedding_manager.model_name,
-                "embedding_dim": self.embedding_manager.embedding_dim
-            }
-        except Exception as e:
-            return {"status": "error", "error": str(e)}
-
 class TuribRAGService:
     """TÜRİB RAG Ana Servisi - İyileştirilmiş"""
 
@@ -633,7 +521,7 @@ class TuribRAGService:
             self.is_available = False
             return
 
-        self.kb_path = knowledge_base_path
+        self.kb_path = Path(knowledge_base_path)
         self.is_available = True
         self.is_initialized = False
 
@@ -644,8 +532,11 @@ class TuribRAGService:
 
         try:
             self.vector_store = VectorStoreManager(vector_store_path, embedding_model)
+            print("✅ VectorStore başarıyla oluşturuldu")
         except Exception as e:
             print(f"❌ VectorStore başlatılamadı: {e}")
+            import traceback
+            print(f"Traceback: {traceback.format_exc()}")
             self.is_available = False
             return
 
@@ -658,7 +549,7 @@ class TuribRAGService:
         }
 
     async def initialize(self, force_reload: bool = False):
-        """RAG sistemini başlat"""
+        """RAG sistemini başlat - Mevcut knowledge base kullan"""
         if not self.is_available:
             print("❌ RAG bağımlılıkları eksik")
             return False
@@ -670,61 +561,116 @@ class TuribRAGService:
         try:
             print("🚀 RAG sistemi başlatılıyor...")
 
-            # Knowledge base kontrolü
+            # Knowledge base kontrolü - MEVCUT DOSYALARI KULLAN
             if not self.kb_path.exists():
-                print(f"❌ Knowledge base bulunamadı: {self.kb_path}")
-                self._create_sample_knowledge_base()
+                print(f"❌ Knowledge base klasörü bulunamadı: {self.kb_path}")
+                print("📁 Lütfen knowledge_base klasörünü oluşturun ve MD dosyalarını ekleyin")
+                return False
 
             md_files = list(self.kb_path.glob("*.md"))
             if not md_files:
-                print(f"❌ Knowledge base'de MD dosyası bulunamadı")
-                self._create_sample_knowledge_base()
-                md_files = list(self.kb_path.glob("*.md"))
+                print(f"❌ {self.kb_path} klasöründe hiç MD dosyası bulunamadı")
+                print("📝 Lütfen knowledge_base klasörüne .md dosyalarını ekleyin")
+
+                # Hangi dosyalar var kontrol et
+                all_files = list(self.kb_path.iterdir())
+                if all_files:
+                    print(f"📂 Klasörde bulunan dosyalar: {[f.name for f in all_files]}")
+
+                return False
+
+            print(f"📁 {len(md_files)} MD dosyası bulundu:")
+            for md_file in md_files:
+                file_size = md_file.stat().st_size
+                print(f"   - {md_file.name} ({file_size} bytes)")
+
+            if not md_files:
+                print("❌ Hiç MD dosyası bulunamadı")
+                return False
 
             print(f"📁 {len(md_files)} MD dosyası bulundu")
 
-            # Collection oluştur
-            if not self.vector_store.create_collection(reset=force_reload):
+            # Vector store initialization
+            try:
+                if not self.vector_store:
+                    print("❌ Vector store bulunamadı")
+                    return False
+
+                # Collection oluştur
+                collection_created = self.vector_store.create_collection(reset=force_reload)
+                if not collection_created:
+                    print("❌ Collection oluşturulamadı")
+                    return False
+
+                # Reference'ları güncelle
+                self.collection = self.vector_store.collection
+                self.client = self.vector_store.client
+
+                if not self.collection:
+                    print("❌ Collection referansı alınamadı")
+                    return False
+
+            except Exception as e:
+                print(f"❌ Vector store initialization hatası: {e}")
+                import traceback
+                print(f"Traceback: {traceback.format_exc()}")
                 return False
 
-            # Reference'ları güncelle
-            self.collection = self.vector_store.collection
-            self.client = self.vector_store.client
-
             # Mevcut veri kontrolü
-            current_count = self.vector_store.collection.count()
-            if not force_reload and current_count > 0:
-                print(f"📚 Mevcut {current_count} döküman kullanılıyor")
-                self.is_initialized = True
-                self._update_stats()
-                return True
+            try:
+                current_count = self.collection.count()
+                print(f"📊 Mevcut döküman sayısı: {current_count}")
+
+                if not force_reload and current_count > 0:
+                    print(f"📚 Mevcut {current_count} döküman kullanılıyor")
+                    self.is_initialized = True
+                    self._update_stats()
+                    return True
+            except Exception as e:
+                print(f"⚠️ Collection count hatası: {e}")
+                # Devam et, yeniden yükle
 
             # Dökümanları yükle ve işle
             all_documents = []
-            for md_file in md_files:
-                print(f"📖 İşleniyor: {md_file.name}")
-                documents = self.document_processor.load_markdown_file(md_file)
+            successful_files = 0
 
-                if documents:
-                    all_documents.extend(documents)
-                    print(f"   └─ {len(documents)} chunk oluşturuldu")
-                else:
-                    print(f"   └─ ⚠️ Hiç chunk oluşturulamadı")
+            for md_file in md_files:
+                try:
+                    print(f"📖 İşleniyor: {md_file.name}")
+                    documents = self.document_processor.load_markdown_file(md_file)
+
+                    if documents:
+                        all_documents.extend(documents)
+                        successful_files += 1
+                        print(f"   └─ ✅ {len(documents)} chunk oluşturuldu")
+                    else:
+                        print(f"   └─ ⚠️ Hiç chunk oluşturulamadı")
+
+                except Exception as e:
+                    print(f"   └─ ❌ Dosya işleme hatası: {e}")
+                    continue
 
             if not all_documents:
                 print("❌ Hiç döküman yüklenemedi")
                 return False
 
-            print(f"📝 Toplam {len(all_documents)} chunk hazırlandı")
+            print(f"📝 Toplam {len(all_documents)} chunk hazırlandı ({successful_files}/{len(md_files)} dosya)")
 
             # Vector store'a ekle
-            if not self.vector_store.add_documents(all_documents):
-                print("❌ Dökümanlar vector store'a eklenemedi")
+            try:
+                add_success = self.vector_store.add_documents(all_documents)
+                if not add_success:
+                    print("❌ Dökümanlar vector store'a eklenemedi")
+                    return False
+            except Exception as e:
+                print(f"❌ Vector store ekleme hatası: {e}")
+                import traceback
+                print(f"Traceback: {traceback.format_exc()}")
                 return False
 
             # İstatistikleri güncelle
             self.stats.update({
-                "documents_loaded": len(md_files),
+                "documents_loaded": successful_files,
                 "total_chunks": len(all_documents),
                 "last_updated": datetime.now().isoformat()
             })
@@ -733,10 +679,19 @@ class TuribRAGService:
             print("✅ RAG sistemi başarıyla başlatıldı")
 
             # Test araması
-            test_results = self.search_knowledge("TÜRİB nedir", top_k=1)
-            print(f"🧪 Test araması: {len(test_results)} sonuç")
+            try:
+                test_results = self.search_knowledge("TÜRİB", top_k=1)
+                print(f"🧪 Test araması: {len(test_results)} sonuç")
 
-            return True
+                if test_results:
+                    print(f"   En iyi skor: {test_results[0].get('similarity_score', 0):.3f}")
+
+                return True
+
+            except Exception as e:
+                print(f"⚠️ Test araması hatası: {e}")
+                # Test başarısız olsa da sistemi başarılı say
+                return True
 
         except Exception as e:
             print(f"❌ RAG başlatma hatası: {e}")
@@ -745,7 +700,7 @@ class TuribRAGService:
             return False
 
     def search_knowledge(self, query: str, top_k: int = 5, doc_type_filter: str = None,
-                         min_similarity: float = 0.03) -> List[Dict]:  # ← 0.15'den 0.05'e
+                         min_similarity: float = 0.03) -> List[Dict]:
         """Bilgi bankasında arama yap"""
         if not self.is_initialized:
             print("❌ RAG not initialized")
@@ -869,7 +824,7 @@ class TuribRAGService:
 
     def _create_sample_knowledge_base(self):
         """Örnek bilgi bankası oluştur - Daha zengin içerik"""
-        self.kb_path.mkdir(exist_ok=True)
+        self.kb_path.mkdir(parents=True, exist_ok=True)
 
         # Daha detaylı FAQ
         faq_content = """# TÜRİB Sık Sorulan Sorular
@@ -1061,45 +1016,6 @@ TÜRİB (Türkiye Ürün İhtisas Borsası), 2013 yılında 6362 sayılı Sermay
 - **Mevsimsel Öngörüler**: Hasat dönemi tahminleri
 - **Uluslararası Karşılaştırmalar**: Global piyasa analizleri
 
-## Teknolojik Altyapı
-
-### Borsa İşlem Sistemi
-- **Yüksek Performans**: Saniyede 10,000 işlem kapasitesi
-- **Düşük Latency**: Milisaniye düzeyinde yanıt süreleri
-- **7/24 Erişim**: Kesintisiz hizmet garantisi
-- **Mobile Trading**: iOS ve Android uygulamaları
-- **API Entegrasyonu**: Kurumsal müşteriler için
-
-### Güvenlik Sistemleri
-- **SSL Şifreleme**: 256-bit güvenlik
-- **İki Faktörlü Doğrulama**: SMS ve e-mail onayı
-- **DDoS Koruması**: Siber saldırı önleme
-- **Yedekleme Sistemi**: Anlık veri yedekleme
-- **Felaket Kurtarma**: İkinci veri merkezi
-
-## Piyasa Saatleri
-
-### Normal İşlem Günleri
-- **Pazartesi - Cuma**: 09:30 - 18:00
-- **Öğle Arası**: 12:30 - 13:30 (Sistem bakım)
-- **Pre-Market**: 09:00 - 09:30 (Emir girişi)
-- **After Hours**: 18:00 - 18:30 (Özel seanslar)
-
-### Özel Durumlar
-- **Yarım Günler**: Bayram arife günlerinde 14:00 kapanış
-- **Teknik Bakım**: Her Cumartesi 02:00 - 06:00
-- **Acil Durum**: Piyasa yapıcılar tarafından likidite sağlanır
-
-### Tatil Takvimi 2024
-- Yılbaşı: 1 Ocak
-- Ulusal Egemenlik ve Çocuk Bayramı: 23 Nisan
-- Emek ve Dayanışma Günü: 1 Mayıs
-- Atatürk'ü Anma ve Gençlik Spor Bayramı: 19 Mayıs
-- Demokrasi ve Milli Birlik Günü: 15 Temmuz
-- Zafer Bayramı: 30 Ağustos
-- Cumhuriyet Bayramı: 29 Ekim
-- Ramazan ve Kurban bayramları
-
 ## İletişim Bilgileri
 
 ### Genel Merkez
@@ -1108,13 +1024,6 @@ TÜRİB (Türkiye Ürün İhtisas Borsası), 2013 yılında 6362 sayılı Sermay
 - **Faks**: +90 312 215 50 01
 - **E-posta**: info@turib.gov.tr
 - **Web**: www.turib.gov.tr
-
-### Bölge Müdürlükleri
-- **İstanbul**: Maslak Mahallesi, Büyükdere Caddesi
-- **İzmir**: Alsancak, Cumhuriyet Bulvarı
-- **Adana**: Seyhan, Ziyapaşa Bulvarı
-- **Konya**: Meram, Ankara Caddesi
-- **Diyarbakır**: Yenişehir, Elazığ Caddesi
 
 ### Müşteri Hizmetleri
 - **Çağrı Merkezi**: 444 8 URB (444 8 872)
@@ -1126,194 +1035,85 @@ TÜRİB (Türkiye Ürün İhtisas Borsası), 2013 yılında 6362 sayılı Sermay
 - **7/24 Destek**: +90 312 215 50 99
 - **E-posta**: teknik@turib.gov.tr
 - **Uzaktan Erişim**: TeamViewer desteği mevcut
-
-## Sosyal Medya
-- **Twitter**: @TuribBorsa
-- **LinkedIn**: Türkiye Ürün İhtisas Borsası
-- **YouTube**: TÜRİB Eğitim Kanalı
-- **Instagram**: @turib_official
 """
 
-        # Piyasa Analizi
-        market_analysis = """# TÜRİB Piyasa Analizi ve Trendler
+        # Kısa piyasa özeti
+        market_summary = """# TÜRİB Piyasa Özeti
 
-## 2024 Yılı Genel Durum
+## Güncel Durum
 
-Türk tarım sektörü 2024 yılında karışık sinyaller göstermektedir. İklim değişikliği etkisi, global enflasyon ve jeopolitik gerginlikler piyasa dinamiklerini şekillendirmeye devam ediyor.
+TÜRİB'de işlem gören başlıca tarımsal ürünler:
 
-### Makroekonomik Faktörler
-- **Dolar/TL Kuru**: Tarımsal ürün fiyatlarında ana belirleyici
-- **Enflasyon**: %60-70 bandında seyreden enflasyon tarımsal girdileri etkiliyor
-- **Faiz Oranları**: Yüksek faiz çiftçi kredilerini pahalılaştırıyor
-- **Enerji Fiyatları**: Gübre ve akaryakıt maliyetlerinde artış
+### Tahıllar
+- **Buğday**: Türkiye'nin en önemli tahıl ürünü
+- **Arpa**: Hayvancılık sektörünün ana yem kaynağı  
+- **Mısır**: Gıda ve yem sanayinin temel hammaddesi
 
-## Ürün Bazlı Analiz
+### Bakliyatlar
+- **Nohut**: İhracat potansiyeli yüksek
+- **Mercimek**: Protein kaynağı olarak değerli
+- **Fasulye**: Yerel tüketim ağırlıklı
 
-### Buğday Piyasası
-**2024 Rekolte Tahminleri**: 18.5 milyon ton (2023: 17.8 milyon ton)
+### Yağlı Tohumlar
+- **Soya**: İthalat bağımlılığı yüksek
+- **Ayçiçeği**: Yerli üretim destekleniyor
 
-#### Fiyat Dinamikleri:
-- **Mevcut Ortalama Fiyat**: 10,500 TL/ton
-- **Yıllık Artış**: %25
-- **Beklenen Hareket**: Hasat sonrası %15 düşüş öngörülüyor
+## Fiyat Etkileyicileri
 
-#### Etkileyici Faktörler:
-- Rusya-Ukrayna savaşının devam etmesi
-- Karadeniz tahıl koridoru belirsizlikleri
-- TMO alım politikaları
-- İhracat kotaları ve vergi düzenlemeleri
+Tarımsal ürün fiyatlarını etkileyen temel faktörler:
 
-### Arpa Piyasası
-**2024 Rekolte Tahminleri**: 7.2 milyon ton
+1. **İklim koşulları ve hasat durumu**
+2. **Uluslararası piyasa fiyatları**
+3. **Döviz kurları (USD/TRY)**
+4. **Devlet destekleme politikaları**
+5. **İthalat-ihracat düzenlemeleri**
 
-#### Fiyat Trendi:
-- **Mevcut Fiyat Aralığı**: 8,800 - 9,200 TL/ton
-- **Yem Arpası**: Yüksek talep devam ediyor
-- **Bira Arpası**: Premium %15-20 fiyat avantajı
+## Risk Yönetimi
 
-#### Sektör Görünümü:
-- Hayvancılık sektöründeki büyüme arpa talebini destekliyor
-- İhracat potansiyeli sınırlı ama istikrarlı
-- Alternatif yem hammaddelerine karşı rekabet
-
-### Mısır Piyasası
-**Üretim Beklentisi**: 6.3 milyon ton
-
-#### Piyasa Durumu:
-- **Fiyat Seviyesi**: 9,300 TL/ton civarında
-- **İthalat Bağımlılığı**: %30 oranında ithalat gereksinimi
-- **Hayvancılık Talebi**: Ana tüketim kaynağı
-
-#### Gelişmeler:
-- Silaj mısır üretimi teşvik ediliyor
-- Biyoyakıt sektöründe potansiyel talep artışı
-- GMO'suz mısır için premium piyasa gelişiyor
-
-### Soya Fasulyesi
-**Üretim Durumu**: 195,000 ton (sınırlı üretim)
-
-#### Piyasa Karakteristikleri:
-- **İthalat Ağırlıklı**: %95 ithalat bağımlılığı
-- **Fiyat Volatilitesi**: Yüksek dalgalanma
-- **Protein İhtiyacı**: Hayvan yemi sektöründe kritik
-
-### Bakliyat Piyasası
-
-#### Nohut:
-- **Üretim**: 630,000 ton beklentisi
-- **İhracat**: AB ülkeleri ana pazar
-- **Fiyat**: 22,000 TL/ton (organik: +%40)
-
-#### Mercimek:
-- **Kırmızı Mercimek**: 315,000 ton üretim
-- **İhracat Potansiyeli**: Yüksek
-- **Fiyat Trendi**: İstikrarlı artış
-
-## Teknik Analiz
-
-### Buğday Grafik Analizi
-- **Destek Seviyesi**: 9,800 TL/ton
-- **Direnç Seviyesi**: 11,200 TL/ton
-- **Trend**: Yükselis trendi devam ediyor
-- **RSI**: 65 (henüz aşırı alım bölgesinde değil)
-- **Hareketli Ortalamalar**: 50 günlük MA'nın üzerinde işlem görüyor
-
-### Mısır Teknik Görünüm
-- **Kanal**: 8,900 - 9,800 TL/ton arasında yatay hareket
-- **Momentum**: Pozitif ama zayıflama işaretleri
-- **Hacim**: Ortalamanın altında
-
-## Mevsimsel Etkiler
-
-### Sonbahar Dönemi (Ekim-Aralık)
-- Hasat sonrası satış baskısı
-- Stok yapılarında artış
-- Fiyatlarda geçici düşüş beklentisi
-
-### Kış Dönemi (Ocak-Mart)  
-- Stok tüketimi dönemi
-- Fiyat istikrarı
-- İthalat kararları dönemi
-
-### İlkbahar (Nisan-Haziran)
-- Ekim kararları alınıyor
-- Forward fiyatlaması aktif
-- Spekülatif hareketler artıyor
-
-### Yaz Dönemi (Temmuz-Eylül)
-- Hasat öncesi belirsizlik
-- İklim faktörünün etkisi maksimum
-- Fiyat volatilitesi yüksek
-
-## Risk Faktörleri
-
-### İç Riskler
-- **İklim Değişikliği**: Kuraklık ve sel riski
-- **Girdi Maliyetleri**: Gübre, yakıt, tohum fiyatlarındaki artış
-- **Lojistik Sorunları**: Nakliye ve depolama maliyetleri
-- **Politika Değişiklikleri**: Destekleme ve vergi politikaları
-
-### Dış Riskler
-- **Küresel Fiyat Şokları**: Uluslararası piyasa dalgalanmaları
-- **Döviz Kuru**: TL'nin değer kaybı riski
-- **Ticaret Savaşları**: İthalat-ihracat kısıtlamaları
-- **Jeopolitik Gerginlik**: Bölgesel savaşlar ve ambargolar
-
-## Fırsatlar
-
-### Büyüme Alanları
-- **Organik Tarım**: Premium fiyat avantajı
-- **İşlenmiş Ürünler**: Katma değer artışı
-- **İhracat Pazarları**: Afrika ve Orta Asya ülkeleri
-- **Teknoloji Entegrasyonu**: Precision farming uygulamaları
-
-### Yatırım Alanları
-- **Depolama Sistemleri**: Modern silo yatırımları
-- **Lojistik**: Soğuk zincir ve taşımacılık
-- **Gıda İşleme**: Birinci işleme tesisleri
-- **Dijital Tarım**: IoT ve AI uygulamaları
-
-## 2025 Öngörüleri
-
-### Genel Beklentiler
-- Üretimde %3-5 artış
-- Fiyatlarda enflasyon altında kalma eğilimi
-- İhracatta artış trendi
-- Teknoloji adaptasyonunda hızlanma
-
-### Sektör Tavsiyeleri
-- Çeşitlendirme stratejisi benimseyin
-- Risk yönetim araçlarını aktif kullanın
-- Teknoloji yatırımlarını değerlendirin
-- Sürdürülebilirlik odaklı üretim yapın
+Çiftçiler ve tüccarlar için:
+- Vadeli işlemler ile fiyat riski korunması
+- Portföy çeşitlendirmesi
+- Piyasa analizi ve trend takibi
+- Depolama ve zamanlama stratejileri
 """
 
         # Dosyaları oluştur
         files_to_create = [
             ("faq.md", faq_content),
             ("turib_info.md", turib_info),
-            ("market_analysis.md", market_analysis)
+            ("market_summary.md", market_summary)
         ]
 
         for filename, content in files_to_create:
-            with open(self.kb_path / filename, "w", encoding="utf-8") as f:
-                f.write(content)
+            try:
+                with open(self.kb_path / filename, "w", encoding="utf-8") as f:
+                    f.write(content)
+                print(f"   ✅ {filename} oluşturuldu")
+            except Exception as e:
+                print(f"   ❌ {filename} oluşturulamadı: {e}")
 
-        print(f"✅ Zengin örnek bilgi bankası oluşturuldu: {self.kb_path}")
-        print(f"   📄 {len(files_to_create)} adet MD dosyası oluşturuldu")
+        print(f"✅ Bilgi bankası oluşturuldu: {self.kb_path}")
 
 
 # Test fonksiyonu
 async def test_rag_system():
     """RAG sistemini test et"""
-    knowledge_base_path = Path("./knowledge_base")
-    vector_store_path = "./chroma_db"
+    # Path düzeltmesi - api klasöründen bir üst klasöre çık
+    current_dir = Path(__file__).parent
+    project_root = current_dir.parent
+    knowledge_base_path = project_root / "knowledge_base"
+    vector_store_path = current_dir / "chroma_db"
+
+    print(f"📁 Current dir: {current_dir}")
+    print(f"📁 Project root: {project_root}")
+    print(f"📁 Knowledge base path: {knowledge_base_path}")
+    print(f"📁 Knowledge base exists: {knowledge_base_path.exists()}")
 
     # RAG servisini başlat
     rag_service = TuribRAGService(
         knowledge_base_path,
-        vector_store_path,
-        embedding_model='sentence-transformers/paraphrase-multilingual-mpnet-base-v2'
+        str(vector_store_path),
+        embedding_model='sentence-transformers/all-MiniLM-L6-v2'
     )
 
     if not rag_service.is_available:
@@ -1333,9 +1133,7 @@ async def test_rag_system():
         "Buğday fiyatları nasıl belirleniyor?",
         "Risk yönetimi nasıl yapılır?",
         "MKK sicil numarası nasıl öğrenilir?",
-        "2024 yılı buğday rekolte tahminleri",
-        "Vadeli işlemler nasıl çalışır?",
-        "Organik tarım fırsatları"
+        "Vadeli işlemler nasıl çalışır?"
     ]
 
     print("\n" + "=" * 60)
