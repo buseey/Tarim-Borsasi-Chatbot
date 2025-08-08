@@ -100,16 +100,33 @@ except Exception as e:
 # ===== 🆕 RAG SERVICE INITIALIZE =====
 
 rag_service = None
-if RAG_AVAILABLE:
+if RAG_AVAILABLE and TuribRAGService:
     try:
-        rag_service = TuribRAGService(
-            knowledge_base_path=KNOWLEDGE_BASE_PATH,
-            vector_store_path=str(CURRENT_DIR / "chroma_db")
-        )
-        print("✅ RAG service oluşturuldu")
+        # Knowledge base path kontrolü
+        if not KNOWLEDGE_BASE_PATH.exists():
+            print(f"❌ Knowledge base klasörü bulunamadı: {KNOWLEDGE_BASE_PATH}")
+            print("📁 Lütfen knowledge_base klasörünü oluşturun ve MD dosyalarını ekleyin")
+        else:
+            # Vector store path
+            vector_store_path = CURRENT_DIR / "chroma_db"
+            vector_store_path.mkdir(exist_ok=True)
+
+            rag_service = TuribRAGService(
+                knowledge_base_path=KNOWLEDGE_BASE_PATH,
+                vector_store_path=str(vector_store_path),
+                embedding_model='sentence-transformers/all-MiniLM-L6-v2'
+            )
+            if rag_service.is_available:
+                print("✅ RAG service oluşturuldu")
+            else:
+                print("⚠️ RAG service oluşturuldu ama kullanılamıyor")
+
     except Exception as e:
         print(f"❌ RAG service hatası: {e}")
+        import traceback
 
+        print(f"Traceback: {traceback.format_exc()}")
+        rag_service = None
 
 # FastAPI Application Setup
 
@@ -660,8 +677,7 @@ async def chat_with_advisor(request: ChatRequest):
                 search_results = rag_service.search_knowledge(request.question, top_k=3)
 
                 if search_results:
-                    # YENİ RAG KURALI: En yakın sonucun skoru 0.9'dan yüksekse direkt tetikle
-                    if search_results[0].get('similarity_score', 0) > 0.65:
+                    if search_results[0].get('similarity_score', 0) > 0.60:
                         is_direct_answer = True
                         print("✅ RAG Kuralı Tetiklendi: Yüksek benzerlik skoru bulundu.")
 
